@@ -26,10 +26,10 @@ uint8_t nextEvent;
 uint32_t idleStartedAt;
 uint32_t nextStepAt;
 bool playing;
-enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoggedOut, LoggedIn };
+enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoggedOut, LoggedIn, LogoutQueued, LoggingOut };
 FaceState faceState = FaceState::Sleeping;
-enum class AuthResult : uint8_t { None, Success, Failure };
-AuthResult pendingAuth = AuthResult::None;
+enum class PendingEvent : uint8_t { None, Typing, Login, Failure };
+PendingEvent pendingEvent = PendingEvent::None;
 bool blushEnabled = true;
 uint8_t visibleBlush;
 char modeCommand[sizeof("blush off")];
@@ -246,33 +246,54 @@ void startClip(uint8_t index) {
   playing = true;
 }
 
+bool isSigningOut() {
+  return faceState == FaceState::LogoutQueued || faceState == FaceState::LoggingOut;
+}
+
+void startLogoutFarewell() {
+  faceState = FaceState::LoggingOut;
+  startClip(kLogoutFarewellClip);
+  Serial.println(F("Logout_Farewell"));
+}
+
+void enterLoggedOut() {
+  faceState = FaceState::LoggedOut;
+  playing = false;
+  nextEvent = 0;
+  drawStep(readStep(0));
+  idleStartedAt = millis();
+  Serial.println(F("Logout_Idle"));
+}
+
 void setLoginState(bool login) {
   if (login) {
     if (faceState == FaceState::LoggedIn) return;
-    if (faceState == FaceState::PasswordEntry && playing) {
-      pendingAuth = AuthResult::Success;
+    if (isSigningOut() || (faceState == FaceState::PasswordEntry && playing)) {
+      pendingEvent = PendingEvent::Login;
       return;
     }
     const bool waking = faceState == FaceState::Sleeping;
     faceState = FaceState::LoggedIn;
     randomSeed(micros());
     startClip(waking ? kWakeGreetingClip : kLoginGreetingClip);
-  } else {
-    pendingAuth = AuthResult::None;
-    if (faceState != FaceState::LoggedIn && faceState != FaceState::PasswordEntry) return;
-    faceState = FaceState::LoggedOut;
-    playing = false;
-    nextEvent = 0;
-    drawStep(readStep(0));
-    idleStartedAt = millis();
+    Serial.println(F("Login_Idle"));
+  } else if (faceState == FaceState::LoggedIn) {
+    if (playing) faceState = FaceState::LogoutQueued;
+    else startLogoutFarewell();
+  } else if (faceState == FaceState::PasswordEntry) {
+    pendingEvent = PendingEvent::None;
+    enterLoggedOut();
   }
-  Serial.println(login ? F("Login_Idle") : F("Logout_Idle"));
 }
 
 void showLoginFailure() {
+  if (isSigningOut() && pendingEvent == PendingEvent::Typing) {
+    pendingEvent = PendingEvent::Failure;
+    return;
+  }
   if (faceState != FaceState::PasswordEntry) return;
   if (playing) {
-    pendingAuth = AuthResult::Failure;
+    pendingEvent = PendingEvent::Failure;
     return;
   }
   startClip(kLoginFailureClip);
@@ -280,6 +301,10 @@ void showLoginFailure() {
 }
 
 void beginPasswordEntry() {
+  if (isSigningOut()) {
+    if (pendingEvent == PendingEvent::None) pendingEvent = PendingEvent::Typing;
+    return;
+  }
   if (faceState == FaceState::LoggedIn || faceState == FaceState::PasswordEntry) return;
   const bool waking = faceState == FaceState::Sleeping;
   faceState = FaceState::PasswordEntry;
@@ -357,13 +382,23 @@ void loop() {
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
   if (stepIndex == clipEnd) {
     playing = false;
-    const AuthResult finishedAuth = pendingAuth;
-    pendingAuth = AuthResult::None;
-    if (finishedAuth == AuthResult::Success) {
+    if (faceState == FaceState::LogoutQueued) {
+      startLogoutFarewell();
+      return;
+    }
+    if (faceState == FaceState::LoggingOut) enterLoggedOut();
+    const PendingEvent event = pendingEvent;
+    pendingEvent = PendingEvent::None;
+    if (event == PendingEvent::Login) {
       setLoginState(true);
       return;
     }
-    if (finishedAuth == AuthResult::Failure) {
+    if (event == PendingEvent::Typing) {
+      beginPasswordEntry();
+      return;
+    }
+    if (event == PendingEvent::Failure) {
+      if (faceState == FaceState::LoggedOut) beginPasswordEntry();
       showLoginFailure();
       return;
     }
