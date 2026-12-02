@@ -27,7 +27,7 @@ internal sealed class FaceTester : Form
         "눈 깜빡임", "왼쪽 보기", "오른쪽 보기",
         "느린 깜빡임", "윙크", "미소 번짐", "고개 갸웃", "좌우 살피기",
         "가벼운 끄덕임", "눈웃음", "올려다보기",
-        "로그인 인사", "첫 로그인 인사", "눈 뜨기"
+        "로그인 인사", "첫 로그인 인사", "눈 뜨기", "화난 표정"
     };
 
     private enum FaceMode { Sleeping, PasswordEntry, LoginFailed, LoggedOut, LoggedIn }
@@ -88,8 +88,8 @@ internal sealed class FaceTester : Form
     {
         Text = "Amber Robot Face";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(620, 634);
-        MinimumSize = new Size(570, 604);
+        ClientSize = new Size(620, 590);
+        MinimumSize = new Size(570, 560);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Malgun Gothic", 10F);
         BackColor = WindowColor;
@@ -101,7 +101,7 @@ internal sealed class FaceTester : Form
         layout.ColumnCount = 1;
         layout.RowCount = 8;
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        foreach (int height in new[] { 47, 44, 52, 45, 40, 228, 26 })
+        foreach (int height in new[] { 47, 44, 52, 45, 40, 184, 26 })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         Controls.Add(layout);
@@ -239,9 +239,9 @@ internal sealed class FaceTester : Form
         animationPanel.Dock = DockStyle.Top;
         animationPanel.AutoSize = true;
         animationPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        animationPanel.ColumnCount = 3;
+        animationPanel.ColumnCount = 4;
         for (int column = 0; column < animationPanel.ColumnCount; column++)
-            animationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+            animationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / animationPanel.ColumnCount));
         scroll.Controls.Add(animationPanel);
         layout.Controls.Add(scroll, 0, 5);
     }

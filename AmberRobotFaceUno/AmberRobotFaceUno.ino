@@ -15,8 +15,6 @@ constexpr uint32_t kIdleDelayMs = 6000;
 constexpr uint8_t kPiezoPin = 9;  // Uno OC1A
 constexpr uint8_t kVolumePin = A0;
 constexpr uint8_t kCompletionClip = 1;
-// Index into kClips used until the dedicated failure frames are available.
-constexpr uint8_t kLoginFailureClip = 0;
 constexpr uint16_t kAlertHz = 1760;
 constexpr uint16_t kAlertSampleRate = 8000;
 constexpr uint16_t kAlertSamples = kAlertSampleRate * 140UL / 1000;
@@ -170,7 +168,7 @@ void paintRange(uint16_t left, uint16_t first, uint16_t end, uint8_t color) {
   for (uint16_t x = first; x < end; ++x) *pixel++ = value;
 }
 
-void paintPart(Scanner before, Scanner after) {
+void paintPart(Scanner before, Scanner after, bool recolor) {
   const uint16_t left = before.pending ? min(before.x, after.x) : after.x;
   const uint8_t top = min(before.top, after.top);
   const uint8_t bottom = max(before.bottom, after.bottom);
@@ -198,7 +196,7 @@ void paintPart(Scanner before, Scanner after) {
       const uint16_t next = min(aEdge, bEdge);
       if (next == kNoEdge) break;
 
-      if (a.color != b.color) {
+      if (a.color != b.color || (recolor && b.color != 0)) {
         if (first == kNoEdge) first = edge;
         lastDirty = next;
         paintRange(left, edge, next, b.color);
@@ -243,11 +241,16 @@ void drawBlush(uint8_t shade) {
 }
 
 void drawStep(const Step &current) {
+  const bool recolor = current.tint != previous.tint;
+  if (recolor) {
+    const uint16_t *colors = current.tint ? &kFailurePalettes[(current.tint - 1) * 4] : kPalette;
+    memcpy_P(palette, colors, sizeof(palette));
+  }
   bool changed = false;
   for (uint8_t i = 0; i < 3; ++i) {
-    if (samePart(previous.parts[i], current.parts[i])) continue;
+    if (!recolor && samePart(previous.parts[i], current.parts[i])) continue;
     if (!changed) lcd.startWrite();
-    paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2));
+    paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2), recolor);
     changed = true;
   }
   const uint8_t blush = blushEnabled ? current.blush : 0;
@@ -457,7 +460,7 @@ void requestLoginResult(LoginResult result) {
 void handleSerialCommand(const char *command) {
   if (strcmp(command, "login") == 0 || strcmp(command, "login success") == 0) {
     requestLoginResult(LoginResult::Success);
-  } else if (strcmp(command, "login fail") == 0) {
+  } else if (strcmp(command, "login fail") == 0 || strcmp(command, "fail") == 0) {
     requestLoginResult(LoginResult::Failure);
   } else if (strcmp(command, "logout") == 0) {
     logout();
@@ -550,7 +553,7 @@ void setup() {
     fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
   }
   for (uint8_t i = 0; i < 3; ++i) {
-    paintPart(Scanner(), Scanner(previous.parts[i], i < 2));
+    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
   }
   lcd.endWrite();
   lcd.setDisplayEnabled(true);

@@ -1,17 +1,94 @@
 # Arduino 로봇 얼굴
 
-Arduino Uno R3에서 로봇 얼굴을 그리는 스케치와 표정 애니메이션입니다.
+Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다. Windows 테스트 앱에서 로그인 흐름과 애니메이션을 시험하고, Codex 작업 완료 신호를 화면과 피에조 알림음으로 받을 수 있습니다.
 
-## 컴파일
+| 로그인 전 | 로그인 성공 | 로그인 실패 |
+| --- | --- | --- |
+| ![잠든 얼굴](First-Login-Sleep.png) | ![홍조가 있는 로그인 인사](Login-Greeting.png) | ![붉게 화난 얼굴](Login-Failed.png) |
 
-1. Arduino IDE 2의 보드 매니저에서 **Arduino AVR Boards**를 설치합니다.
-2. [AmberRobotFaceUno.ino](AmberRobotFaceUno/AmberRobotFaceUno.ino)를 열고 **도구 → 보드 → Arduino AVR Boards → Arduino Uno**를 선택합니다.
-3. **검증(Verify)**을 누릅니다. 스케치와 같은 폴더에 있는 헤더와 드라이버 소스가 함께 컴파일됩니다.
+## 다운로드
 
-## 애니메이션
+| 항목 | 파일 |
+| --- | --- |
+| Windows 테스트 앱 | [실행 파일 다운로드](AmberRobotFaceTester/AmberRobotFaceTester.exe?raw=true) · [C# 소스](AmberRobotFaceTester/AmberRobotFaceTester.cs) |
+| Uno R3 스케치 | [스케치 ZIP 다운로드](Amber-Robot-Face-Uno.zip?raw=true) · [메인 스케치](AmberRobotFaceUno/AmberRobotFaceUno.ino) · [애니메이션 데이터](AmberRobotFaceUno/FaceMedia.h) · [화면 드라이버](AmberRobotFaceUno/OpenDrainIli9341.cpp) |
 
-표정 이미지와 영상은 [애니메이션.md](애니메이션.md)에 있습니다. 보드에 업로드한 뒤 시리얼 모니터를 **115200 baud**와 줄바꿈으로 설정하면 `login`과 `logout`으로 표정을 바꿀 수 있습니다.
+## Uno 업로드와 앱 연결
 
-비밀번호 입력을 시작하는 쪽에서 `typing`을 보내면 잠든 얼굴이 눈을 뜨고 무표정으로 대기합니다. 로그인에 성공했을 때 `login`을 보냅니다. 눈을 뜨는 중이면 동작을 마친 뒤 인사합니다. 비밀번호 자체는 UNO로 보낼 필요가 없습니다.
+1. 스케치 ZIP을 풀고 Arduino IDE 2에서 `AmberRobotFaceUno/AmberRobotFaceUno.ino`를 엽니다. 압축을 푼 폴더의 헤더와 드라이버도 함께 사용합니다.
+2. 보드 매니저에서 **Arduino AVR Boards**를 설치하고 **도구 → 보드 → Arduino Uno**와 연결된 COM 포트를 선택합니다. **검증**을 누른 뒤 **업로드**합니다.
+3. Windows 테스트 앱을 열고 같은 COM 포트를 선택해 **연결**을 누릅니다. 앱은 `115200 baud`를 사용합니다.
 
-로그인 인사의 홍조는 기본으로 켜집니다. `blush off`로 끄고 `blush on`으로 다시 켤 수 있습니다.
+### 하드웨어 연결
+
+![UNO R3와 THL-CD11 배선도](MochiFace-Uno-Pullup-Wiring.png)
+
+| 부품 | Uno 배선 |
+| --- | --- |
+| ILI9341 신호 | `CS → D2`, `RST → D3`, `SCK → D4`, `MOSI → D5`, `DC → D6`. 각 신호에 `3.3V`로 가는 풀업 저항을 연결합니다. 화면 전원과 백라이트 전압은 모듈 사양에 맞춥니다. |
+| B10K 음량 다이얼 | 양 끝은 `5V`와 `GND`, 가운데 다리는 `A0`에 연결합니다. |
+| 2핀 패시브 피에조 | `D9 → 330Ω~2.2kΩ 직렬 저항 → 피에조 +`, `피에조 − → GND`로 연결합니다. |
+
+화면, 다이얼, 피에조는 공통 `GND`를 사용합니다.
+
+## 테스트 앱
+
+| 버튼 | 동작 |
+| --- | --- |
+| **입력 시작** | 잠든 얼굴이 눈을 뜬 뒤 입력 대기 상태로 들어갑니다. |
+| **로그인 성공** | 홍조가 있는 인사를 재생한 뒤 기본 미소로 돌아옵니다. 이후 6초 쉬었다가 대기 동작 8개 중 하나를 재생합니다. |
+| **로그인 실패** | 붉게 화난 표정을 한 번 재생한 뒤 무표정으로 돌아옵니다. **다시 입력** 버튼으로 입력 대기를 시작할 수 있습니다. |
+| **로그아웃** | 기본 대기 화면에서 깜빡임과 곁눈질을 재생합니다. |
+| **완료 알림 테스트** | 눈 깜빡임과 피에조 알림음을 재생합니다. 음량은 B10K 다이얼로 조절합니다. |
+
+애니메이션 버튼으로 15개 동작을 직접 재생할 수 있습니다. **무작위**로 목록의 동작을 골라 재생하고, **이름 편집**으로 버튼 이름을 바꿀 수 있습니다.
+
+직접 시리얼 명령을 보내려면 **115200 baud**와 줄바꿈을 선택합니다. 앱 연결을 끊은 뒤 시리얼 모니터를 열면 같은 포트를 사용할 수 있습니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `typing` | 입력 시작 |
+| `login success` 또는 `login` | 로그인 성공 |
+| `login fail` 또는 `fail` | 로그인 실패 |
+| `logout` | 로그아웃 |
+| `clips` / `play 15` | 애니메이션 개수 조회 / 15번 화난 표정 재생 |
+| `done` | 완료 알림 |
+| `blush off` / `blush on` | 로그인 인사 홍조 끄기 / 켜기 |
+
+Codex 완료 알림을 사용하려면 Codex 사용자 설정의 `notify`에 앱 실행 경로와 `--notify-done`을 등록하고, 테스트 앱을 보드에 연결해 둡니다.
+
+```toml
+notify = ['C:\path\to\AmberRobotFaceTester.exe', '--notify-done']
+```
+
+## 애니메이션 영상
+
+[전체 애니메이션 릴](Robot-Animation-Reel.mp4) · [표정 이미지와 상세 설명](애니메이션.md)
+
+### 대기와 로그인
+
+| 동작 | 영상 |
+| --- | --- |
+| 로그아웃 대기 | [기본 대기](Amber-Robot-Face-Preview.mp4) · [깜빡임 비교](Amber-Robot-Blink-Comparison.mp4) |
+| 첫 로그인 | [잠든 얼굴 → 눈 뜨기 → 인사](First-Login-Preview.mp4) |
+| 로그인 성공 | [전체 인사](Login-Idle-Preview.mp4) · [홍조 비교](Login-Greeting-Blush-Compare.mp4) |
+| 로그인 인사 장면별 | [로그아웃 표정](Login-Idle/01-Logout-Face.mp4) · [와](Login-Idle/02-Surprise.mp4) · [홍조 미소](Login-Idle/03-Blush-Smile.mp4) · [기본 미소](Login-Idle/04-Settle.mp4) |
+| 로그인 실패 | [붉게 화난 표정](Login-Failed-Preview.mp4) |
+| 로그인 후 대기 모음 | [8개 이어보기](Login-Idle-Variations-Preview.mp4) · [무작위 재생](Login-Idle-Random-Preview.mp4) |
+| 초기 로그인 대기 단계 | [기본 미소](Login-Idle/01-Base-Smile.mp4) · [미소 올리기](Login-Idle/02-Raise-Smile.mp4) · [깜빡임](Login-Idle/03-Blink.mp4) · [미소 내리기](Login-Idle/04-Lower-Smile.mp4) |
+
+### 로그인 후 대기 동작 8개
+
+- [느린 깜빡임](Login-Idle/Variations/Slow-Blink.mp4)
+- [윙크](Login-Idle/Variations/Wink.mp4)
+- [미소 번짐](Login-Idle/Variations/Smile.mp4)
+- [고개 갸웃](Login-Idle/Variations/Head-Tilt.mp4)
+- [좌우 살피기](Login-Idle/Variations/Side-Look.mp4)
+- [가벼운 끄덕임](Login-Idle/Variations/Nod.mp4)
+- [눈웃음](Login-Idle/Variations/Eye-Smile.mp4)
+- [올려다보기](Login-Idle/Variations/Look-Up.mp4)
+
+### 다른 표정과 시안
+
+- Amber 표정 시안 [신남](Excited-Preview.mp4) · [궁금함](Curious-Preview.mp4) · [수줍음](Shy-Concept-Preview.mp4)
+- Blue 얼굴 변형 [1.5배 눈](Blue-Face-1.5x-Eyes-Preview.mp4) · [큰 눈](Blue-Face-Big-Eyes-Preview.mp4) · [2배 눈](Blue-Face-Double-Eyes-Preview.mp4)

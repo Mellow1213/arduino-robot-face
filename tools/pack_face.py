@@ -15,6 +15,7 @@ SHARED_ROW = 32
 COVERAGE_LEVELS = (2, 8, 14)
 RGB = np.array([[0, 0, 0], [24, 68, 85], [65, 152, 185], [135, 232, 255]], dtype=np.uint16)
 AMBER_RGB = np.array([[8, 4, 0], [76, 54, 21], [169, 122, 50], [255, 185, 77]], dtype=np.uint16)
+FAILURE_RGB = np.array([AMBER_RGB[0], [80, 30, 24], [171, 54, 48], [252, 73, 72]], dtype=np.uint16)
 BLUSH_RGB = np.array([AMBER_RGB[0], [147, 63, 42], [245, 128, 108]], dtype=np.uint16)
 BLUSH_X = (90, 204)
 BLUSH_Y, BLUSH_WIDTH, BLUSH_HEIGHT = 139, 26, 7
@@ -43,6 +44,7 @@ class Glyph:
     lid: float = 0
     chevron: float = 0
     ellipse: float = 0
+    angry_lid: float = 0
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class Face:
     mouth_lift: int = 0
     eye_tilt: int = 0
     blush: int = 0
+    tint: int = 0
 
 
 REST = Face(Glyph(17, 16, -1, -2.5), Glyph(17, 15, -1, 2.5), Glyph(9, 2, 3))
@@ -157,6 +160,15 @@ PASSWORD_WAKE_KEYS = (*WAKE_OPENING, (WAKE_SETTLED_AT, LOGIN_FROM_LOGOUT, "soft"
 WAKE_KEYS = (
     *WAKE_OPENING,
     *((tick + WAKE_SETTLED_AT, pose, curve) for tick, pose, curve in LOGIN_KEYS[1:]),
+)
+LOGIN_ANGRY = replace(LOGIN_FROM_LOGOUT, left=replace(AMBER_REST_EYE, angry_lid=1),
+                      right=replace(AMBER_REST_EYE, angry_lid=-1),
+                      mouth=Glyph(12, 1.45, -6), tint=3)
+LOGIN_FAILURE_KEYS = (
+    (0, LOGIN_FROM_LOGOUT, "soft"), (12, LOGIN_FROM_LOGOUT, "soft"),
+    (20, replace(LOGIN_ANGRY, rise=0), "out"), (23, replace(LOGIN_ANGRY, rise=3), "soft"),
+    (27, LOGIN_ANGRY, "soft"), (49, LOGIN_ANGRY, "soft"),
+    (64, LOGIN_FROM_LOGOUT, "soft"), (78, LOGIN_FROM_LOGOUT, "soft"),
 )
 
 LOGIN_SLOW_BLINK = replace(LOGIN_REST, left=LOGIN_CLOSED_EYE, right=LOGIN_CLOSED_EYE)
@@ -262,6 +274,7 @@ def motion_frames(shape_steps, keys=KEYS, *, fixed_mouth=False, mouth_y=156, smo
                 mouth_lift=round(mix(a.mouth_lift, b.mouth_lift, t)),
                 eye_tilt=round(mix(a.eye_tilt, b.eye_tilt, t)),
                 blush=round(mix(a.blush, b.blush, t)),
+                tint=round(mix(a.tint, b.tint, t)),
             ))
     for t, left in enumerate(poses):
         right = poses[max(0, t - 1)]
@@ -271,19 +284,21 @@ def motion_frames(shape_steps, keys=KEYS, *, fixed_mouth=False, mouth_y=156, smo
         mouth_center = mouth_y + mouth.rise * 2 // 3 - mouth.mouth_lift
         yield ((left.left, 103 + left.gaze, 104 + left.rise + left.eye_tilt),
                (right.right, 217 + right.gaze, 104 + right.rise - right.eye_tilt),
-               (mouth.mouth, 160 + mouth.gaze // 3, mouth_center)), left.blush
+               (mouth.mouth, 160 + mouth.gaze // 3, mouth_center)), left.blush, left.tint
 
 
 def clip_frames(clips, shape_steps, logout_count, amber):
     for index, keys in enumerate(clips):
         logout = index < logout_count
         waking = keys is WAKE_KEYS or keys is PASSWORD_WAKE_KEYS
+        failure = keys is LOGIN_FAILURE_KEYS
         lip_stroke = LOGIN_LIP_STROKE if keys is LOGIN_KEYS or waking else 0
+        smooth_until = WAKE_SETTLED_AT if waking else keys[-1][0] if failure else 0
         poses = motion_frames(shape_steps, keys, fixed_mouth=logout,
                               mouth_y=144 if amber and not logout else 156,
-                              smooth_until=WAKE_SETTLED_AT if waking else 0)
-        for tick, (positions, blush) in enumerate(poses):
-            yield tick, positions, blush, lip_stroke
+                              smooth_until=smooth_until)
+        for tick, (positions, blush, tint) in enumerate(poses):
+            yield tick, positions, blush, tint, lip_stroke, failure
 
 
 def quantize_coverage(filled):
@@ -293,12 +308,13 @@ def quantize_coverage(filled):
 
 
 def raster(shape, lower_curve_power=4.0, upper_curve_power=4.0, *,
-           output_scale=1.0, center=STAGE / 2, stroke=0):
+           output_scale=1.0, center=STAGE / 2, stroke=0, straight_bend=False):
     y, x = np.mgrid[:STAGE * SCALE, :STAGE * SCALE]
     x = ((x + 0.5) / SCALE - center) / output_scale
     y = ((y + 0.5) / SCALE - center) / output_scale
     nx = x / shape.width
-    midline = shape.bend * (1 - nx**2) + shape.slant * nx
+    bend = np.minimum(1, 1.7 * (1 - np.abs(nx))) if straight_bend else 1 - nx**2
+    midline = shape.bend * bend + shape.slant * nx
     top = np.abs(nx) < 1
     if shape.ellipse:
         lower_curve_power = mix(lower_curve_power, 2, shape.ellipse)
@@ -306,6 +322,10 @@ def raster(shape, lower_curve_power=4.0, upper_curve_power=4.0, *,
     curve_power = np.where(y > midline, lower_curve_power, upper_curve_power)
     height_at_x = shape.height * np.sqrt(np.clip(1 - np.abs(nx)**curve_power, 0, 1))
     filled = top & (np.abs(y - midline) <= height_at_x)
+    if shape.angry_lid:
+        inner_x = nx * np.sign(shape.angry_lid)
+        cut = .58 * abs(shape.angry_lid) * (1 + inner_x) - 1
+        filled &= y >= shape.height * cut
     if stroke and min(shape.width, shape.height) > stroke:
         inner_x = np.abs(x / (shape.width - stroke))
         void_height = (shape.height - stroke) * np.sqrt(np.clip(1 - inner_x**curve_power, 0, 1))
@@ -434,7 +454,8 @@ def main():
     greeting_only = args.theme == "amber-login"
     has_blush = firmware or greeting_only
     logout_count = len(AMBER_CLIPS) if args.theme == "amber" or firmware else 0
-    login_idle_first = logout_count + (3 if firmware else 0)
+    login_failure_clip = logout_count + 3
+    login_idle_first = login_failure_clip + 1 if firmware else logout_count
     amber = args.theme != "blue"
     colors = AMBER_RGB if amber else RGB
     clips = AMBER_CLIPS if amber else (KEYS,)
@@ -447,9 +468,13 @@ def main():
     elif args.theme == "amber-curious":
         clips = (CURIOUS_KEYS,)
     elif firmware:
-        clips += (LOGIN_KEYS, WAKE_KEYS, PASSWORD_WAKE_KEYS, *LOGIN_IDLE_VARIANTS.values())
+        clips += (LOGIN_KEYS, WAKE_KEYS, PASSWORD_WAKE_KEYS, LOGIN_FAILURE_KEYS,
+                  *LOGIN_IDLE_VARIANTS.values())
     palette = palette565(colors)
     preview_palette = expand565(palette) if amber else colors.astype(np.uint8)
+    failure_palettes = np.array([palette565(np.rint(mix(AMBER_RGB.astype(float), FAILURE_RGB, step / 3))
+                                           .astype(np.uint16)) for step in (1, 2, 3)])
+    failure_preview_colors = expand565(failure_palettes)
     chrome = AMBER_CHROME if amber else ()
     chrome_colors = palette565(np.array([rect[4] for rect in chrome], dtype=np.uint16)) if chrome else ()
     blush_palette = palette565(BLUSH_RGB)
@@ -466,7 +491,7 @@ def main():
     preview = args.preview
     preview.mkdir(parents=True, exist_ok=True)
     poses = clip_frames(clips, args.shape_steps, logout_count, amber)
-    for frame_index, (clip_tick, positions, blush, lip_stroke) in enumerate(poses):
+    for frame_index, (clip_tick, positions, blush, tint, lip_stroke, failure) in enumerate(poses):
         parts = []
         screen = np.zeros((240, 320), dtype=np.uint8)
         for part_index, (glyph, cx, cy) in enumerate(positions):
@@ -475,7 +500,7 @@ def main():
                 pixels = raster_amber_eye(glyph, raster_eye_scale) if amber else raster_eye(glyph)
             else:
                 pixels = (raster_amber_mouth(glyph) if amber and glyph == AMBER_REST.mouth
-                          else raster(glyph, stroke=lip_stroke))
+                          else raster(glyph, stroke=lip_stroke, straight_bend=failure))
             assert not any(np.any(edge) for edge in (pixels[0], pixels[-1], pixels[:, -1]))
             assert (native_amber_eye and is_eye) or not np.any(pixels[:, 0])
             if is_eye and eye_scale_twice != 2:
@@ -499,13 +524,16 @@ def main():
         if args.header:
             if has_blush:
                 parts.append(blush)
+            if firmware:
+                parts.append(tint)
             if clip_tick == 0:
                 clip_starts.append(len(frames))
             if clip_tick and frames[-1][1:] == parts:
                 frames[-1][0] += 1
             else:
                 frames.append([1, *parts])
-        rendered = preview_palette[screen]
+        colors_at_tick = failure_preview_colors[tint - 1] if tint else preview_palette
+        rendered = colors_at_tick[screen]
         if has_blush:
             for x in BLUSH_X:
                 assert not np.any(screen[BLUSH_Y:BLUSH_Y + BLUSH_HEIGHT, x:x + BLUSH_WIDTH])
@@ -526,13 +554,14 @@ def main():
              "struct GlyphEntry { uint16_t offset; uint8_t top, height; };\n",
              "struct Part { uint8_t glyph, x, y; };\n",
              "struct Step { uint8_t ticks; Part parts[3];"
-             + (" uint8_t blush;" if has_blush else "") + " };\n",
+             + (" uint8_t blush;" if has_blush else "")
+             + (" uint8_t tint;" if firmware else "") + " };\n",
              "const GlyphEntry kGlyphs[] PROGMEM = {\n" + ",\n".join(
                  f"  {{{offset}, {top}, {height}}}" for offset, top, height in glyphs) + "\n};\n",
              "const Step kSteps[] PROGMEM = {\n" + ",\n".join(
                  "  {" + str(entry[0]) + ", {" + ", ".join(
                      "{" + ", ".join(map(str, entry[i:i+3])) + "}" for i in (1, 4, 7)
-                 ) + "}" + (f", {entry[-1]}" if has_blush else "") + "}" for entry in frames
+                 ) + "}" + "".join(f", {value}" for value in entry[10:]) + "}" for entry in frames
              ) + "\n};\n",
              cpp_array("kGlyphData", "uint8_t", list(stream)),
              cpp_array("kFrequentRowOffsets", "uint16_t", offsets),
@@ -548,7 +577,7 @@ def main():
         clip_ranges = list(zip(clip_starts, clip_starts[1:] + [len(frames)]))
         if not greeting_only:
             for index, (first, end) in enumerate(clip_ranges):
-                if firmware and logout_count <= index < login_idle_first:
+                if firmware and logout_count <= index < login_failure_clip:
                     assert (frames[first][1:] == frames[0][1:]) == (index == logout_count)
                     sleep = clip_starts[logout_count + 1]
                     if index != logout_count:
@@ -556,7 +585,7 @@ def main():
                     rest = 0 if index == logout_count + 2 else clip_starts[login_idle_first]
                     assert frames[end - 1][1:] == frames[rest][1:]
                     continue
-                rest = clip_starts[login_idle_first if index >= logout_count else 0]
+                rest = clip_starts[login_idle_first if index >= logout_count and index != login_failure_clip else 0]
                 assert frames[first][1:] == frames[end - 1][1:] == frames[rest][1:]
         lines += ["struct Clip { uint16_t first, end; };\n",
                   "const Clip kClips[] PROGMEM = {\n" + ",\n".join(
@@ -566,7 +595,9 @@ def main():
             lines.append(f"constexpr uint8_t kLoginGreetingClip = {logout_count};\n"
                          f"constexpr uint8_t kWakeGreetingClip = {logout_count + 1};\n"
                          f"constexpr uint8_t kPasswordWakeClip = {logout_count + 2};\n"
+                         f"constexpr uint8_t kLoginFailureClip = {login_failure_clip};\n"
                          f"constexpr uint8_t kLoginClipFirst = {login_idle_first};\n")
+            lines.append(cpp_array("kFailurePalettes", "uint16_t", failure_palettes.ravel().tolist()))
     if has_blush:
         lines += [f"constexpr uint8_t kBlushY = {BLUSH_Y}, kBlushWidth = {BLUSH_WIDTH}, "
                   f"kBlushHeight = {BLUSH_HEIGHT};\n",
@@ -577,7 +608,7 @@ def main():
         lines.insert(3, f"constexpr uint8_t kEyeScale = {eye_scale_twice // 2};\n")
     assert len(glyphs) <= 256 and len(stream) < 65536 and all(0 < entry[0] < 256 for entry in frames)
     args.header.write_text("\n".join(lines), encoding="ascii")
-    size = (len(glyphs)*4 + len(frames)*(11 if has_blush else 10) + len(stream) + 2*len(offsets)
+    size = (len(glyphs)*4 + len(frames)*(10 + has_blush + firmware) + len(stream) + 2*len(offsets)
             + len(dictionary) + len(colors)*2 + len(chrome)*8 + (len(clips)*4 if amber else 0))
     print(f"{len(glyphs)} glyphs, {len(frames)} steps, {size} bytes of packed animation")
 
