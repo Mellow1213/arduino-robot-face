@@ -26,8 +26,12 @@ uint8_t nextEvent;
 uint32_t idleStartedAt;
 uint32_t nextStepAt;
 bool playing;
-bool loggedIn;
-char modeCommand[sizeof("logout")];
+enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoggedOut, LoggedIn };
+FaceState faceState = FaceState::Sleeping;
+bool pendingLogin;
+bool blushEnabled = true;
+uint8_t visibleBlush;
+char modeCommand[sizeof("blush off")];
 uint8_t commandSize;
 bool discardCommand;
 
@@ -188,6 +192,21 @@ void fillRect(uint16_t x, uint8_t y, uint16_t width, uint8_t height, uint16_t co
   if (remaining) lcd.writePixels(pixels, remaining);
 }
 
+void drawBlush(uint8_t shade) {
+  static_assert(kBlushWidth <= kLineWidth, "Blush row must fit the pixel buffer");
+  const uint16_t blush = pgm_read_word(&kBlushPalette[shade]);
+  for (const auto &origin : kBlushX) {
+    lcd.setAddrWindow(pgm_read_word(&origin), kBlushY, kBlushWidth, kBlushHeight);
+    for (uint8_t row = 0; row < kBlushHeight; ++row) {
+      uint32_t mask = pgm_read_dword(&kBlushRows[row]);
+      for (uint8_t col = 0; col < kBlushWidth; ++col, mask >>= 1) {
+        pixels[col] = (mask & 1) ? blush : palette[0];
+      }
+      lcd.writePixels(pixels, kBlushWidth);
+    }
+  }
+}
+
 void drawStep(const Step &current) {
   bool changed = false;
   for (uint8_t i = 0; i < 3; ++i) {
@@ -196,19 +215,64 @@ void drawStep(const Step &current) {
     paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2));
     changed = true;
   }
+  const uint8_t blush = blushEnabled ? current.blush : 0;
+  if (visibleBlush != blush) {
+    if (!changed) lcd.startWrite();
+    drawBlush(blush);
+    visibleBlush = blush;
+    changed = true;
+  }
   if (changed) lcd.endWrite();
   previous = current;
 }
 
+void setBlushEnabled(bool enabled) {
+  if (blushEnabled == enabled) return;
+  blushEnabled = enabled;
+  drawStep(previous);
+}
+
+void startClip(uint8_t index) {
+  const Clip clip = readClip(index);
+  stepIndex = clip.first;
+  clipEnd = clip.end;
+  nextStepAt = micros();
+  playing = true;
+}
+
 void setLoginState(bool login) {
-  if (login == loggedIn) return;
-  loggedIn = login;
-  playing = false;
-  if (login) randomSeed(micros());
-  else nextEvent = 0;
-  drawStep(readStep(readClip(login ? kLoginClipFirst : 0).first));
-  idleStartedAt = millis();
+  if (!login) pendingLogin = false;
+  if (login == (faceState == FaceState::LoggedIn)) return;
+  if (login) {
+    if (faceState == FaceState::PasswordEntry && playing) {
+      pendingLogin = true;
+      return;
+    }
+    const bool waking = faceState == FaceState::Sleeping;
+    faceState = FaceState::LoggedIn;
+    randomSeed(micros());
+    startClip(waking ? kWakeGreetingClip : kLoginGreetingClip);
+  } else {
+    faceState = FaceState::LoggedOut;
+    playing = false;
+    nextEvent = 0;
+    drawStep(readStep(0));
+    idleStartedAt = millis();
+  }
   Serial.println(login ? F("Login_Idle") : F("Logout_Idle"));
+}
+
+void beginPasswordEntry() {
+  if (faceState == FaceState::LoggedIn || faceState == FaceState::PasswordEntry) return;
+  const bool waking = faceState == FaceState::Sleeping;
+  faceState = FaceState::PasswordEntry;
+  if (waking) {
+    startClip(kPasswordWakeClip);
+  } else {
+    playing = false;
+    drawStep(readStep(0));
+  }
+  Serial.println(F("PasswordEntry"));
 }
 
 void readModeCommand() {
@@ -219,6 +283,9 @@ void readModeCommand() {
         modeCommand[commandSize] = '\0';
         if (strcmp(modeCommand, "login") == 0) setLoginState(true);
         else if (strcmp(modeCommand, "logout") == 0) setLoginState(false);
+        else if (strcmp(modeCommand, "typing") == 0) beginPasswordEntry();
+        else if (strcmp(modeCommand, "blush on") == 0) setBlushEnabled(true);
+        else if (strcmp(modeCommand, "blush off") == 0) setBlushEnabled(false);
       }
       commandSize = 0;
       discardCommand = false;
@@ -235,7 +302,7 @@ void readModeCommand() {
 void setup() {
   Serial.begin(115200);
   memcpy_P(palette, kPalette, sizeof(palette));
-  previous = readStep(0);
+  previous = readStep(readClip(kWakeGreetingClip).first);
   lcd.begin();
   lcd.startWrite();
   fillRect(0, 0, 320, 240, palette[0]);
@@ -249,32 +316,34 @@ void setup() {
   }
   lcd.endWrite();
   lcd.setDisplayEnabled(true);
-  Serial.println(F("Logout_Idle"));
+  Serial.println(F("Sleeping"));
   idleStartedAt = millis();
 }
 
 void loop() {
   readModeCommand();
   if (!playing) {
+    if (faceState == FaceState::Sleeping || faceState == FaceState::PasswordEntry) return;
     if (millis() - idleStartedAt < kIdleDelayMs) return;
     uint8_t clipIndex;
-    if (loggedIn) {
+    if (faceState == FaceState::LoggedIn) {
       clipIndex = kLoginClipFirst + random(kLoginClipCount);
     } else {
       clipIndex = kEventOrder[nextEvent];
       nextEvent = (nextEvent + 1) % sizeof(kEventOrder);
     }
-    const Clip clip = readClip(clipIndex);
-    stepIndex = clip.first;
-    clipEnd = clip.end;
-    nextStepAt = micros();
-    playing = true;
+    startClip(clipIndex);
   }
 
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
   if (stepIndex == clipEnd) {
     playing = false;
+    if (pendingLogin) {
+      pendingLogin = false;
+      setLoginState(true);
+      return;
+    }
     idleStartedAt = millis();
     return;
   }
