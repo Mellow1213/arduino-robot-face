@@ -7,10 +7,12 @@
 namespace {
 
 constexpr uint16_t kNoEdge = 65535;
-constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 16;
+// Preview can jump between the widest-separated eye positions of any two clips.
+constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 22;
 constexpr uint32_t kIdleDelayMs = 6000;
 constexpr uint8_t kEventOrder[] = {0, 1, 0, 2};  // Blink, look left, blink, look right.
-constexpr uint8_t kLoginClipCount = sizeof(kClips) / sizeof(kClips[0]) - kLoginClipFirst;
+constexpr uint8_t kClipCount = sizeof(kClips) / sizeof(kClips[0]);
+constexpr uint8_t kLoginClipCount = kClipCount - kLoginClipFirst;
 
 uint8_t scaledEdge(uint8_t edge, bool enlarged) {
   return enlarged ? edge * kEyeScaleTwice / 2 : edge;
@@ -27,7 +29,8 @@ uint32_t idleStartedAt;
 uint32_t nextStepAt;
 bool playing;
 bool loggedIn;
-char modeCommand[sizeof("logout")];
+uint8_t previewClip;  // One-based clip ID, or zero during normal playback.
+char serialCommand[sizeof("play 255")];
 uint8_t commandSize;
 bool discardCommand;
 
@@ -200,30 +203,74 @@ void drawStep(const Step &current) {
   previous = current;
 }
 
+void startClip(uint8_t index) {
+  const Clip clip = readClip(index);
+  stepIndex = clip.first;
+  clipEnd = clip.end;
+  nextStepAt = micros();
+  playing = true;
+}
+
+void drawIdleFace() {
+  const uint8_t idleClip = loggedIn ? kLoginClipFirst : 0;
+  drawStep(readStep(readClip(idleClip).first));
+}
+
+void cancelPreview() {
+  if (previewClip == 0) return;
+  Serial.print(F("Cancelled "));
+  Serial.println(previewClip);
+  previewClip = 0;
+}
+
 void setLoginState(bool login) {
   if (login == loggedIn) return;
+  cancelPreview();
   loggedIn = login;
   playing = false;
   if (login) randomSeed(micros());
   else nextEvent = 0;
-  drawStep(readStep(readClip(login ? kLoginClipFirst : 0).first));
+  drawIdleFace();
   idleStartedAt = millis();
   Serial.println(login ? F("Login_Idle") : F("Logout_Idle"));
 }
 
-void readModeCommand() {
+void handleSerialCommand(const char *command) {
+  if (strcmp(command, "login") == 0) {
+    setLoginState(true);
+  } else if (strcmp(command, "logout") == 0) {
+    setLoginState(false);
+  } else if (strcmp(command, "clips") == 0) {
+    Serial.print(F("Clips "));
+    Serial.println(kClipCount);
+  } else if (strncmp(command, "play ", 5) == 0) {
+    char *end;
+    const unsigned long requested = strtoul(command + 5, &end, 10);
+    if (*end != '\0' || requested == 0 || requested > kClipCount) {
+      Serial.println(F("Error invalid clip"));
+      return;
+    }
+
+    cancelPreview();
+    previewClip = requested;
+    startClip(previewClip - 1);
+    Serial.print(F("Playing "));
+    Serial.println(previewClip);
+  }
+}
+
+void readSerialCommands() {
   while (Serial.available()) {
     const char next = Serial.read();
     if (next == '\n' || next == '\r') {
       if (!discardCommand && commandSize) {
-        modeCommand[commandSize] = '\0';
-        if (strcmp(modeCommand, "login") == 0) setLoginState(true);
-        else if (strcmp(modeCommand, "logout") == 0) setLoginState(false);
+        serialCommand[commandSize] = '\0';
+        handleSerialCommand(serialCommand);
       }
       commandSize = 0;
       discardCommand = false;
-    } else if (commandSize < sizeof(modeCommand) - 1) {
-      modeCommand[commandSize++] = next;
+    } else if (commandSize < sizeof(serialCommand) - 1) {
+      serialCommand[commandSize++] = next;
     } else {
       discardCommand = true;
     }
@@ -254,7 +301,7 @@ void setup() {
 }
 
 void loop() {
-  readModeCommand();
+  readSerialCommands();
   if (!playing) {
     if (millis() - idleStartedAt < kIdleDelayMs) return;
     uint8_t clipIndex;
@@ -264,17 +311,19 @@ void loop() {
       clipIndex = kEventOrder[nextEvent];
       nextEvent = (nextEvent + 1) % sizeof(kEventOrder);
     }
-    const Clip clip = readClip(clipIndex);
-    stepIndex = clip.first;
-    clipEnd = clip.end;
-    nextStepAt = micros();
-    playing = true;
+    startClip(clipIndex);
   }
 
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
   if (stepIndex == clipEnd) {
     playing = false;
+    if (previewClip != 0) {
+      drawIdleFace();
+      Serial.print(F("Played "));
+      Serial.println(previewClip);
+      previewClip = 0;
+    }
     idleStartedAt = millis();
     return;
   }
