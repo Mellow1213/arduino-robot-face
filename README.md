@@ -2,6 +2,10 @@
 
 Arduino Uno R3에서 로봇 얼굴을 그리는 스케치와 표정 애니메이션입니다.
 
+## 배선도
+
+![UNO R3와 THL-CD11 배선도](MochiFace-Uno-Pullup-Wiring.png)
+
 ## 컴파일
 
 1. Arduino IDE 2의 보드 매니저에서 **Arduino AVR Boards**를 설치합니다.
