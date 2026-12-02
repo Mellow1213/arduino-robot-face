@@ -10,6 +10,8 @@ constexpr uint16_t kNoEdge = 65535;
 // Preview can jump between the widest-separated eye positions of any two clips.
 constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 22;
 constexpr uint32_t kIdleDelayMs = 6000;
+constexpr uint8_t kPiezoPin = 8;
+constexpr uint8_t kCompletionClip = 1;
 constexpr uint8_t kEventOrder[] = {0, 1, 0, 2};  // Blink, look left, blink, look right.
 constexpr uint8_t kClipCount = sizeof(kClips) / sizeof(kClips[0]);
 constexpr uint8_t kLoginClipCount = kClipCount - kLoginClipFirst;
@@ -223,6 +225,14 @@ void cancelPreview() {
   previewClip = 0;
 }
 
+void playPreview(uint8_t clip) {
+  cancelPreview();
+  previewClip = clip;
+  startClip(clip - 1);
+  Serial.print(F("Playing "));
+  Serial.println(clip);
+}
+
 void setLoginState(bool login) {
   if (login == loggedIn) return;
   cancelPreview();
@@ -243,6 +253,10 @@ void handleSerialCommand(const char *command) {
   } else if (strcmp(command, "clips") == 0) {
     Serial.print(F("Clips "));
     Serial.println(kClipCount);
+  } else if (strcmp(command, "done") == 0) {
+    playPreview(kCompletionClip);
+    tone(kPiezoPin, 880, 80);
+    Serial.println(F("Alert D8"));
   } else if (strncmp(command, "play ", 5) == 0) {
     char *end;
     const unsigned long requested = strtoul(command + 5, &end, 10);
@@ -251,11 +265,7 @@ void handleSerialCommand(const char *command) {
       return;
     }
 
-    cancelPreview();
-    previewClip = requested;
-    startClip(previewClip - 1);
-    Serial.print(F("Playing "));
-    Serial.println(previewClip);
+    playPreview(requested);
   }
 }
 
@@ -281,6 +291,8 @@ void readSerialCommands() {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(kPiezoPin, OUTPUT);
+  digitalWrite(kPiezoPin, LOW);
   memcpy_P(palette, kPalette, sizeof(palette));
   previous = readStep(0);
   lcd.begin();

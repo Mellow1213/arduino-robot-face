@@ -1,8 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.IO.Ports;
 using System.Text;
 using System.Windows.Forms;
+using EventResetMode = System.Threading.EventResetMode;
+using EventWaitHandle = System.Threading.EventWaitHandle;
 
 internal sealed class FaceTester : Form
 {
@@ -11,14 +15,26 @@ internal sealed class FaceTester : Form
     private static readonly Color TextColor = Color.FromArgb(238, 242, 245);
     private static readonly Color AmberColor = Color.FromArgb(255, 186, 92);
     private static readonly Color GreenColor = Color.FromArgb(134, 226, 171);
+    private const int MaxAnimationNameLength = 40;
+    private const int CompletionClip = 1;
+    private const string CompletionEvent = @"Local\AmberRobotFaceTester.TaskDone.v1";
+    private static readonly string NamesPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AmberRobotFaceTester", "animation-names.tsv");
+    private static readonly string[] DefaultAnimationNames = { "눈 깜빡임", "왼쪽 보기", "오른쪽 보기" };
 
     private readonly ComboBox ports = new ComboBox();
     private readonly Button refresh = MakeButton("새로 고침");
     private readonly Button connect = MakeButton("연결");
     private readonly Button login = MakeButton("로그인");
     private readonly Button logout = MakeButton("로그아웃");
-    private readonly ComboBox animations = new ComboBox();
-    private readonly Button play = MakeButton("재생");
+    private readonly Button testAlert = MakeButton("완료 알림 테스트");
+    private readonly TableLayoutPanel animationPanel = new TableLayoutPanel();
+    private readonly Label animationHeading = new Label();
+    private readonly Button editNames = MakeButton("이름 편집");
+    private readonly Dictionary<int, Button> animationButtons = new Dictionary<int, Button>();
+    private readonly ToolTip animationTips = new ToolTip();
+    private Dictionary<int, string> animationNames = new Dictionary<int, string>();
     private readonly Random random = new Random();
     private readonly Label status = new Label();
     private readonly TextBox log = new TextBox();
@@ -26,6 +42,8 @@ internal sealed class FaceTester : Form
     private readonly StringBuilder receiveLine = new StringBuilder();
 
     private SerialPort serial;
+    private EventWaitHandle completionSignal;
+    private bool completionPending;
     private bool? confirmedLogin;
     private bool waitingForBoot;
     private bool? pendingLogin;
@@ -33,10 +51,22 @@ internal sealed class FaceTester : Form
     private DateTime deadline;
     private int previewClip;
     private DateTime previewDeadline;
+    private bool previewStarted;
+    private bool editingNames;
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--notify-done")
+        {
+            EventWaitHandle signal;
+            if (EventWaitHandle.TryOpenExisting(CompletionEvent, out signal))
+            {
+                using (signal) signal.Set();
+            }
+            return;
+        }
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new FaceTester());
@@ -46,8 +76,8 @@ internal sealed class FaceTester : Form
     {
         Text = "Amber Robot Face";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(545, 440);
-        MinimumSize = new Size(490, 420);
+        ClientSize = new Size(620, 590);
+        MinimumSize = new Size(510, 560);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Malgun Gothic", 10F);
         BackColor = WindowColor;
@@ -57,9 +87,9 @@ internal sealed class FaceTester : Form
         layout.Dock = DockStyle.Fill;
         layout.Padding = new Padding(20, 12, 20, 20);
         layout.ColumnCount = 1;
-        layout.RowCount = 7;
+        layout.RowCount = 8;
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        foreach (int height in new[] { 50, 48, 56, 49, 51, 26 })
+        foreach (int height in new[] { 47, 44, 52, 45, 40, 184, 26 })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         Controls.Add(layout);
@@ -105,42 +135,24 @@ internal sealed class FaceTester : Form
         var modes = new TableLayoutPanel();
         modes.Dock = DockStyle.Fill;
         modes.Margin = Padding.Empty;
-        modes.ColumnCount = 2;
+        modes.ColumnCount = 3;
         modes.RowCount = 1;
-        modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-        modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        for (int column = 0; column < modes.ColumnCount; column++)
+            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
         layout.Controls.Add(modes, 0, 3);
         login.BackColor = AmberColor;
         login.ForeColor = WindowColor;
         modes.Controls.Add(login, 0, 0);
         modes.Controls.Add(logout, 1, 0);
+        modes.Controls.Add(testAlert, 2, 0);
 
-        var preview = new TableLayoutPanel();
-        preview.Dock = DockStyle.Fill;
-        preview.Margin = new Padding(0, 5, 0, 1);
-        preview.ColumnCount = 3;
-        preview.RowCount = 1;
-        preview.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 86F));
-        preview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        preview.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112F));
-        layout.Controls.Add(preview, 0, 4);
-
-        var animationLabel = new Label();
-        animationLabel.Text = "애니메이션";
-        animationLabel.Dock = DockStyle.Fill;
-        animationLabel.TextAlign = ContentAlignment.MiddleLeft;
-        preview.Controls.Add(animationLabel, 0, 0);
-        animations.DropDownStyle = ComboBoxStyle.DropDownList;
-        animations.AccessibleName = "애니메이션";
-        animations.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        preview.Controls.Add(animations, 1, 0);
-        preview.Controls.Add(play, 2, 0);
+        BuildAnimationPanel(layout);
 
         var logLabel = new Label();
         logLabel.Text = "통신 기록 · 115200 baud";
         logLabel.Dock = DockStyle.Fill;
         logLabel.TextAlign = ContentAlignment.MiddleLeft;
-        layout.Controls.Add(logLabel, 0, 5);
+        layout.Controls.Add(logLabel, 0, 6);
 
         log.AccessibleName = "통신 기록";
         log.Dock = DockStyle.Fill;
@@ -151,7 +163,7 @@ internal sealed class FaceTester : Form
         log.BackColor = PanelColor;
         log.ForeColor = TextColor;
         log.BorderStyle = BorderStyle.FixedSingle;
-        layout.Controls.Add(log, 0, 6);
+        layout.Controls.Add(log, 0, 7);
 
         refresh.Click += delegate { RefreshPorts(); };
         ports.SelectedIndexChanged += delegate { UpdateButtons(); };
@@ -162,18 +174,57 @@ internal sealed class FaceTester : Form
         };
         login.Click += delegate { SendMode(true); };
         logout.Click += delegate { SendMode(false); };
-        play.Click += delegate { SendPreview(); };
-        animations.SelectedIndexChanged += delegate { UpdateButtons(); };
+        testAlert.Click += delegate { StartPreview(CompletionClip, "done"); };
+        editNames.Click += delegate
+        {
+            editingNames = !editingNames;
+            UpdateButtons();
+        };
         receiver.Interval = 80;
-        receiver.Tick += delegate { ReadPort(); };
+        receiver.Tick += delegate
+        {
+            ReadPort();
+            ForwardCompletionSignal();
+        };
         FormClosed += delegate
         {
             ClosePort("연결 끊김", TextColor);
             receiver.Dispose();
+            animationTips.Dispose();
         };
 
+        LoadAnimationNames();
         SetStatus("연결 안 됨", TextColor);
         RefreshPorts();
+    }
+
+    private void BuildAnimationPanel(TableLayoutPanel layout)
+    {
+        var tools = new TableLayoutPanel();
+        tools.Dock = DockStyle.Fill;
+        tools.Margin = new Padding(0, 4, 0, 0);
+        tools.ColumnCount = 2;
+        tools.RowCount = 1;
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106F));
+        animationHeading.Dock = DockStyle.Fill;
+        animationHeading.TextAlign = ContentAlignment.MiddleLeft;
+        tools.Controls.Add(animationHeading, 0, 0);
+        tools.Controls.Add(editNames, 1, 0);
+        layout.Controls.Add(tools, 0, 4);
+
+        var scroll = new Panel();
+        scroll.Dock = DockStyle.Fill;
+        scroll.Margin = Padding.Empty;
+        scroll.AutoScroll = true;
+        animationPanel.Dock = DockStyle.Top;
+        animationPanel.AutoSize = true;
+        animationPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        animationPanel.ColumnCount = 3;
+        for (int column = 0; column < animationPanel.ColumnCount; column++)
+            animationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+        scroll.Controls.Add(animationPanel);
+        layout.Controls.Add(scroll, 0, 5);
     }
 
     private static Button MakeButton(string caption)
@@ -245,6 +296,7 @@ internal sealed class FaceTester : Form
         deadline = openedAt.AddSeconds(5);
         SetStatus("보드 초기 응답 대기 중…", AmberColor);
         WriteLog("연결 " + portName + " · 115200 baud");
+        ListenForCompletion();
         UpdateButtons();
         receiver.Start();
     }
@@ -252,14 +304,20 @@ internal sealed class FaceTester : Form
     private void ClosePort(string message, Color color)
     {
         receiver.Stop();
+        completionPending = false;
+        if (completionSignal != null)
+        {
+            completionSignal.Dispose();
+            completionSignal = null;
+        }
         SerialPort connection = serial;
         serial = null;
         confirmedLogin = null;
         waitingForBoot = false;
         pendingLogin = null;
         previewClip = 0;
-        play.Text = "재생";
-        animations.Items.Clear();
+        previewStarted = false;
+        ClearAnimationButtons();
         receiveLine.Clear();
 
         if (connection != null)
@@ -289,17 +347,56 @@ internal sealed class FaceTester : Form
         UpdateButtons();
     }
 
-    private void SendPreview()
+    private void AnimationClicked(object sender, EventArgs args)
     {
-        if (!play.Enabled) return;
+        int clip = (int)((Button)sender).Tag;
+        if (editingNames)
+        {
+            if (clip != 0) RenameAnimation(clip);
+            return;
+        }
 
-        int choice = animations.SelectedIndex;
-        int clip = choice == 0 ? random.Next(1, animations.Items.Count) : choice;
-        if (!TrySendCommand("play " + clip)) return;
+        if (clip == 0) clip = random.Next(1, animationButtons.Count);
+        StartPreview(clip, "play " + clip);
+    }
+
+    private void ListenForCompletion()
+    {
+        try
+        {
+            bool created;
+            var signal = new EventWaitHandle(false, EventResetMode.AutoReset, CompletionEvent, out created);
+            if (created) completionSignal = signal;
+            else
+            {
+                signal.Dispose();
+                WriteLog("다른 창이 완료 신호를 수신 중입니다.");
+            }
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            WriteLog("완료 신호 수신 실패 · " + ex.Message);
+        }
+    }
+
+    private void ForwardCompletionSignal()
+    {
+        if (completionSignal == null) return;
+        if (completionSignal.WaitOne(0)) completionPending = true;
+        if (!completionPending || !testAlert.Enabled) return;
+
+        completionPending = false;
+        WriteLog("외부 작업 완료 신호 수신");
+        StartPreview(CompletionClip, "done");
+    }
+
+    private void StartPreview(int clip, string command)
+    {
+        if (!TrySendCommand(command)) return;
 
         previewClip = clip;
+        previewStarted = false;
         previewDeadline = DateTime.UtcNow.AddSeconds(5);
-        play.Text = "재생 대기…";
         UpdateButtons();
     }
 
@@ -408,8 +505,9 @@ internal sealed class FaceTester : Form
             case "Playing":
                 if (value == previewClip)
                 {
-                    play.Text = "재생 중…";
+                    previewStarted = true;
                     previewDeadline = DateTime.UtcNow.AddSeconds(15);
+                    UpdateButtons();
                 }
                 break;
             case "Played":
@@ -421,22 +519,173 @@ internal sealed class FaceTester : Form
 
     private void LoadAnimations(int count)
     {
-        string[] labels = { "눈 깜빡임", "왼쪽 보기", "오른쪽 보기" };
-        animations.Items.Clear();
-        animations.Items.Add("무작위");
-        for (int clip = 1; clip <= count; clip++)
+        if (animationButtons.Count == count + 1) return;
+
+        animationPanel.SuspendLayout();
+        ClearAnimationButtons();
+        int columns = animationPanel.ColumnCount;
+        animationPanel.RowCount = (count + columns) / columns;
+        for (int row = 0; row < animationPanel.RowCount; row++)
+            animationPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+
+        for (int position = 0; position <= count; position++)
         {
-            string label = clip <= labels.Length ? labels[clip - 1] : "로그인 애니메이션 " + (clip - labels.Length);
-            animations.Items.Add(clip + " · " + label);
+            int clip = position == count ? 0 : position + 1;
+            var button = MakeButton("");
+            button.Tag = clip;
+            button.TabIndex = position;
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.Padding = new Padding(8, 0, 6, 0);
+            button.AutoEllipsis = true;
+            button.Click += AnimationClicked;
+            animationButtons.Add(clip, button);
+            animationPanel.Controls.Add(button, position % columns, position / columns);
         }
-        animations.SelectedIndex = 1;
+        animationPanel.ResumeLayout();
         UpdateButtons();
+    }
+
+    private void ClearAnimationButtons()
+    {
+        editingNames = false;
+        animationTips.RemoveAll();
+        foreach (Button button in animationButtons.Values)
+            button.Dispose();
+        animationButtons.Clear();
+        animationPanel.RowStyles.Clear();
+        animationPanel.RowCount = 0;
+    }
+
+    private static string DefaultAnimationName(int clip)
+    {
+        return clip <= DefaultAnimationNames.Length
+            ? DefaultAnimationNames[clip - 1]
+            : "로그인 애니메이션 " + (clip - DefaultAnimationNames.Length);
+    }
+
+    private string AnimationName(int clip)
+    {
+        string custom;
+        return animationNames.TryGetValue(clip, out custom) ? custom : DefaultAnimationName(clip);
+    }
+
+    private void RenameAnimation(int clip)
+    {
+        string current = AnimationName(clip);
+        using (var editor = new Form())
+        {
+            editor.Text = "애니메이션 " + clip + " 이름 변경";
+            editor.StartPosition = FormStartPosition.CenterParent;
+            editor.FormBorderStyle = FormBorderStyle.FixedDialog;
+            editor.MinimizeBox = false;
+            editor.MaximizeBox = false;
+            editor.ShowInTaskbar = false;
+            editor.ClientSize = new Size(380, 122);
+            editor.Font = Font;
+            editor.BackColor = WindowColor;
+            editor.ForeColor = TextColor;
+
+            var name = new TextBox();
+            name.Text = current;
+            name.MaxLength = MaxAnimationNameLength;
+            name.AccessibleName = "애니메이션 이름";
+            name.SetBounds(16, 20, 348, 27);
+            editor.Controls.Add(name);
+
+            var save = MakeButton("저장");
+            save.Dock = DockStyle.None;
+            save.SetBounds(182, 66, 88, 36);
+            save.DialogResult = DialogResult.OK;
+            save.BackColor = AmberColor;
+            save.ForeColor = WindowColor;
+            editor.Controls.Add(save);
+
+            var cancel = MakeButton("취소");
+            cancel.Dock = DockStyle.None;
+            cancel.SetBounds(276, 66, 88, 36);
+            cancel.DialogResult = DialogResult.Cancel;
+            editor.Controls.Add(cancel);
+            editor.AcceptButton = save;
+            editor.CancelButton = cancel;
+            name.TextChanged += delegate { save.Enabled = !string.IsNullOrWhiteSpace(name.Text); };
+            editor.Shown += delegate { name.Focus(); name.SelectAll(); };
+
+            if (editor.ShowDialog(this) != DialogResult.OK) return;
+            string updated = name.Text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (updated.Length == 0 || updated == current) return;
+
+            var names = new Dictionary<int, string>(animationNames);
+            if (updated == DefaultAnimationName(clip)) names.Remove(clip);
+            else names[clip] = updated;
+            try
+            {
+                SaveAnimationNames(names);
+                animationNames = names;
+                UpdateButtons();
+            }
+            catch (IOException ex)
+            {
+                ShowNameSaveError(ex);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                ShowNameSaveError(ex);
+            }
+        }
+    }
+
+    private void LoadAnimationNames()
+    {
+        if (!File.Exists(NamesPath)) return;
+        try
+        {
+            foreach (string line in File.ReadLines(NamesPath, Encoding.UTF8))
+            {
+                int tab = line.IndexOf('\t');
+                int clip;
+                if (tab <= 0 || !int.TryParse(line.Substring(0, tab), out clip) || clip < 1 || clip > 255)
+                    continue;
+
+                string name = line.Substring(tab + 1).Trim();
+                if (name.Length > 0 && name.Length <= MaxAnimationNameLength)
+                    animationNames[clip] = name;
+            }
+        }
+        catch (IOException ex) { WriteLog("이름 읽기 실패 · " + ex.Message); }
+        catch (UnauthorizedAccessException ex) { WriteLog("이름 읽기 실패 · " + ex.Message); }
+    }
+
+    private static void SaveAnimationNames(Dictionary<int, string> names)
+    {
+        string directory = Path.GetDirectoryName(NamesPath);
+        Directory.CreateDirectory(directory);
+        string temporary = Path.Combine(directory, Path.GetRandomFileName());
+        try
+        {
+            var lines = new List<string>(names.Count);
+            foreach (var entry in names)
+                lines.Add(entry.Key + "\t" + entry.Value);
+            File.WriteAllLines(temporary, lines, Encoding.UTF8);
+            if (File.Exists(NamesPath)) File.Replace(temporary, NamesPath, null);
+            else File.Move(temporary, NamesPath);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    private void ShowNameSaveError(Exception error)
+    {
+        WriteLog("이름 저장 실패 · " + error.Message);
+        MessageBox.Show(this, "애니메이션 이름을 저장하지 못했습니다.", Text,
+            MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void EndPreview()
     {
         previewClip = 0;
-        play.Text = "재생";
+        previewStarted = false;
         UpdateButtons();
     }
 
@@ -463,8 +712,23 @@ internal sealed class FaceTester : Form
         connect.Text = connected ? "연결 끊기" : "연결";
         bool ready = connected && !waitingForBoot && !pendingLogin.HasValue;
         login.Enabled = logout.Enabled = ready;
-        animations.Enabled = ready && animations.Items.Count > 1 && previewClip == 0;
-        play.Enabled = animations.Enabled && animations.SelectedIndex >= 0;
+        bool canChooseClip = ready && animationButtons.Count > 0 && previewClip == 0;
+        editNames.Enabled = canChooseClip;
+        testAlert.Enabled = canChooseClip && !editingNames;
+        editNames.Text = editingNames ? "편집 완료" : "이름 편집";
+        animationHeading.Text = editingNames ? "이름을 바꿀 애니메이션을 선택하세요" : "애니메이션";
+
+        foreach (var entry in animationButtons)
+        {
+            int clip = entry.Key;
+            Button button = entry.Value;
+            string title = clip == 0 ? "무작위" : clip + " · " + AnimationName(clip);
+            button.Text = clip != 0 && clip == previewClip
+                ? title + (previewStarted ? " · 재생 중" : " · 대기 중")
+                : title;
+            button.Enabled = canChooseClip && (clip != 0 || !editingNames);
+            animationTips.SetToolTip(button, button.Text);
+        }
     }
 
     private void SetStatus(string message, Color color)
