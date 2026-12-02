@@ -15,18 +15,29 @@ internal sealed class FaceTester : Form
     private static readonly Color TextColor = Color.FromArgb(238, 242, 245);
     private static readonly Color AmberColor = Color.FromArgb(255, 186, 92);
     private static readonly Color GreenColor = Color.FromArgb(134, 226, 171);
+    private static readonly Color FailureColor = Color.FromArgb(244, 153, 145);
     private const int MaxAnimationNameLength = 40;
     private const int CompletionClip = 1;
     private const string CompletionEvent = @"Local\AmberRobotFaceTester.TaskDone.v1";
     private static readonly string NamesPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AmberRobotFaceTester", "animation-names.tsv");
-    private static readonly string[] DefaultAnimationNames = { "눈 깜빡임", "왼쪽 보기", "오른쪽 보기" };
+    private static readonly string[] DefaultAnimationNames =
+    {
+        "눈 깜빡임", "왼쪽 보기", "오른쪽 보기",
+        "느린 깜빡임", "윙크", "미소 번짐", "고개 갸웃", "좌우 살피기",
+        "가벼운 끄덕임", "눈웃음", "올려다보기",
+        "로그인 인사", "첫 로그인 인사", "눈 뜨기"
+    };
+
+    private enum FaceMode { Sleeping, PasswordEntry, LoginFailed, LoggedOut, LoggedIn }
 
     private readonly ComboBox ports = new ComboBox();
     private readonly Button refresh = MakeButton("새로 고침");
     private readonly Button connect = MakeButton("연결");
-    private readonly Button login = MakeButton("로그인");
+    private readonly Button typing = MakeButton("입력 시작");
+    private readonly Button login = MakeButton("로그인 성공");
+    private readonly Button loginFailure = MakeButton("로그인 실패");
     private readonly Button logout = MakeButton("로그아웃");
     private readonly Button testAlert = MakeButton("완료 알림 테스트");
     private readonly TableLayoutPanel animationPanel = new TableLayoutPanel();
@@ -44,9 +55,10 @@ internal sealed class FaceTester : Form
     private SerialPort serial;
     private EventWaitHandle completionSignal;
     private bool completionPending;
-    private bool? confirmedLogin;
+    private bool supportsLoginResults;
+    private FaceMode? confirmedMode;
     private bool waitingForBoot;
-    private bool? pendingLogin;
+    private FaceMode? pendingMode;
     private DateTime bootReadyAt;
     private DateTime deadline;
     private int previewClip;
@@ -76,8 +88,8 @@ internal sealed class FaceTester : Form
     {
         Text = "Amber Robot Face";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(620, 590);
-        MinimumSize = new Size(510, 560);
+        ClientSize = new Size(620, 634);
+        MinimumSize = new Size(570, 604);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Malgun Gothic", 10F);
         BackColor = WindowColor;
@@ -89,7 +101,7 @@ internal sealed class FaceTester : Form
         layout.ColumnCount = 1;
         layout.RowCount = 8;
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        foreach (int height in new[] { 47, 44, 52, 45, 40, 184, 26 })
+        foreach (int height in new[] { 47, 44, 52, 45, 40, 228, 26 })
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         Controls.Add(layout);
@@ -135,16 +147,18 @@ internal sealed class FaceTester : Form
         var modes = new TableLayoutPanel();
         modes.Dock = DockStyle.Fill;
         modes.Margin = Padding.Empty;
-        modes.ColumnCount = 3;
+        modes.ColumnCount = 5;
         modes.RowCount = 1;
         for (int column = 0; column < modes.ColumnCount; column++)
-            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / modes.ColumnCount));
         layout.Controls.Add(modes, 0, 3);
         login.BackColor = AmberColor;
         login.ForeColor = WindowColor;
-        modes.Controls.Add(login, 0, 0);
-        modes.Controls.Add(logout, 1, 0);
-        modes.Controls.Add(testAlert, 2, 0);
+        modes.Controls.Add(typing, 0, 0);
+        modes.Controls.Add(login, 1, 0);
+        modes.Controls.Add(loginFailure, 2, 0);
+        modes.Controls.Add(logout, 3, 0);
+        modes.Controls.Add(testAlert, 4, 0);
 
         BuildAnimationPanel(layout);
 
@@ -172,8 +186,13 @@ internal sealed class FaceTester : Form
             if (serial == null) OpenPort();
             else ClosePort("연결 끊김", TextColor);
         };
-        login.Click += delegate { SendMode(true); };
-        logout.Click += delegate { SendMode(false); };
+        typing.Click += delegate { SendMode(FaceMode.PasswordEntry, "typing"); };
+        login.Click += delegate
+        {
+            SendMode(FaceMode.LoggedIn, supportsLoginResults ? "login success" : "login");
+        };
+        loginFailure.Click += delegate { SendMode(FaceMode.LoginFailed, "login fail"); };
+        logout.Click += delegate { SendMode(FaceMode.LoggedOut, "logout"); };
         testAlert.Click += delegate { StartPreview(CompletionClip, "done"); };
         editNames.Click += delegate
         {
@@ -288,7 +307,7 @@ internal sealed class FaceTester : Form
         }
 
         serial = connection;
-        confirmedLogin = null;
+        confirmedMode = null;
         waitingForBoot = true;
         DateTime openedAt = DateTime.UtcNow;
         // The Uno bootloader can still be running after an earlier buffered status arrives.
@@ -305,6 +324,7 @@ internal sealed class FaceTester : Form
     {
         receiver.Stop();
         completionPending = false;
+        supportsLoginResults = false;
         if (completionSignal != null)
         {
             completionSignal.Dispose();
@@ -312,9 +332,9 @@ internal sealed class FaceTester : Form
         }
         SerialPort connection = serial;
         serial = null;
-        confirmedLogin = null;
+        confirmedMode = null;
         waitingForBoot = false;
-        pendingLogin = null;
+        pendingMode = null;
         previewClip = 0;
         previewStarted = false;
         ClearAnimationButtons();
@@ -330,18 +350,18 @@ internal sealed class FaceTester : Form
         UpdateButtons();
     }
 
-    private void SendMode(bool requestedLogin)
+    private void SendMode(FaceMode requestedMode, string command)
     {
-        if (serial == null || waitingForBoot || pendingLogin.HasValue) return;
+        if (serial == null || waitingForBoot || pendingMode.HasValue) return;
 
-        if (!TrySendCommand(requestedLogin ? "login" : "logout")) return;
+        if (!TrySendCommand(command)) return;
 
-        if (confirmedLogin == requestedLogin)
+        if (confirmedMode == requestedMode)
         {
             WriteLog("보드가 마지막으로 확인한 상태와 같아 응답이 생략될 수 있습니다.");
             return;
         }
-        pendingLogin = requestedLogin;
+        pendingMode = requestedMode;
         deadline = DateTime.UtcNow.AddSeconds(5);
         SetStatus("보드 응답 대기 중…", AmberColor);
         UpdateButtons();
@@ -446,17 +466,17 @@ internal sealed class FaceTester : Form
         }
 
         DateTime now = DateTime.UtcNow;
-        if (waitingForBoot && now >= bootReadyAt && (confirmedLogin.HasValue || now >= deadline))
+        if (waitingForBoot && now >= bootReadyAt && (confirmedMode.HasValue || now >= deadline))
         {
             waitingForBoot = false;
-            if (confirmedLogin.HasValue) ShowConfirmedState();
+            if (confirmedMode.HasValue) ShowConfirmedState();
             else ShowUnknownState();
             TrySendCommand("clips");
         }
-        if (pendingLogin.HasValue && now >= deadline)
+        if (pendingMode.HasValue && now >= deadline)
         {
-            pendingLogin = null;
-            confirmedLogin = null;
+            pendingMode = null;
+            confirmedMode = null;
             ShowUnknownState();
         }
         if (previewClip != 0 && now >= previewDeadline)
@@ -469,18 +489,26 @@ internal sealed class FaceTester : Form
     private void AcceptResponse(string response)
     {
         WriteLog("RX  " + response);
-        if (response == "Login_Idle") confirmedLogin = true;
-        else if (response == "Logout_Idle") confirmedLogin = false;
-        else
+        switch (response)
         {
-            AcceptAnimationResponse(response);
-            return;
+            case "Sleeping": confirmedMode = FaceMode.Sleeping; break;
+            case "PasswordEntry": confirmedMode = FaceMode.PasswordEntry; break;
+            case "Login_Failed": confirmedMode = FaceMode.LoginFailed; break;
+            case "Login_Idle": confirmedMode = FaceMode.LoggedIn; break;
+            case "LoginResults":
+                supportsLoginResults = true;
+                UpdateButtons();
+                return;
+            case "Logout_Idle": confirmedMode = FaceMode.LoggedOut; break;
+            default:
+                AcceptAnimationResponse(response);
+                return;
         }
 
-        if (waitingForBoot || (pendingLogin.HasValue && pendingLogin != confirmedLogin))
+        if (waitingForBoot || (pendingMode.HasValue && pendingMode != confirmedMode))
             return;
 
-        pendingLogin = null;
+        pendingMode = null;
         ShowConfirmedState();
     }
 
@@ -501,6 +529,10 @@ internal sealed class FaceTester : Form
         {
             case "Clips":
                 LoadAnimations(value);
+                break;
+            case "Queued":
+                if (value == previewClip)
+                    previewDeadline = DateTime.UtcNow.AddSeconds(15);
                 break;
             case "Playing":
                 if (value == previewClip)
@@ -560,7 +592,7 @@ internal sealed class FaceTester : Form
     {
         return clip <= DefaultAnimationNames.Length
             ? DefaultAnimationNames[clip - 1]
-            : "로그인 애니메이션 " + (clip - DefaultAnimationNames.Length);
+            : "애니메이션 " + clip;
     }
 
     private string AnimationName(int clip)
@@ -698,8 +730,17 @@ internal sealed class FaceTester : Form
 
     private void ShowConfirmedState()
     {
-        SetStatus(confirmedLogin.Value ? "로그인됨" : "로그아웃됨",
-            confirmedLogin.Value ? GreenColor : TextColor);
+        string label;
+        Color color = TextColor;
+        switch (confirmedMode.Value)
+        {
+            case FaceMode.Sleeping: label = "로그인 전 · 잠든 상태"; break;
+            case FaceMode.PasswordEntry: label = "로그인 전 · 입력 대기"; break;
+            case FaceMode.LoginFailed: label = "로그인 실패 · 다시 입력"; color = FailureColor; break;
+            case FaceMode.LoggedIn: label = "로그인됨"; color = GreenColor; break;
+            default: label = "로그아웃됨"; break;
+        }
+        SetStatus(label, color);
         UpdateButtons();
     }
 
@@ -710,8 +751,14 @@ internal sealed class FaceTester : Form
         refresh.Enabled = !connected;
         connect.Enabled = connected || ports.SelectedIndex >= 0;
         connect.Text = connected ? "연결 끊기" : "연결";
-        bool ready = connected && !waitingForBoot && !pendingLogin.HasValue;
-        login.Enabled = logout.Enabled = ready;
+        bool ready = connected && !waitingForBoot && !pendingMode.HasValue;
+        bool canLogIn = ready && confirmedMode != FaceMode.LoggedIn;
+        login.Enabled = canLogIn;
+        loginFailure.Enabled = canLogIn && supportsLoginResults;
+        logout.Enabled = ready;
+        typing.Enabled = canLogIn && animationButtons.ContainsKey(14)
+            && confirmedMode != FaceMode.PasswordEntry;
+        typing.Text = confirmedMode == FaceMode.LoginFailed ? "다시 입력" : "입력 시작";
         bool canChooseClip = ready && animationButtons.Count > 0 && previewClip == 0;
         editNames.Enabled = canChooseClip;
         testAlert.Enabled = canChooseClip && !editingNames;
