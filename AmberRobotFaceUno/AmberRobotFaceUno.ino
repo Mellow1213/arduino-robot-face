@@ -28,7 +28,8 @@ uint32_t nextStepAt;
 bool playing;
 enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoggedOut, LoggedIn };
 FaceState faceState = FaceState::Sleeping;
-bool pendingLogin;
+enum class AuthResult : uint8_t { None, Success, Failure };
+AuthResult pendingAuth = AuthResult::None;
 bool blushEnabled = true;
 uint8_t visibleBlush;
 char modeCommand[sizeof("blush off")];
@@ -135,7 +136,7 @@ void paintRange(uint16_t left, uint16_t first, uint16_t end, uint8_t color) {
   for (uint16_t x = first; x < end; ++x) *pixel++ = value;
 }
 
-void paintPart(Scanner before, Scanner after) {
+void paintPart(Scanner before, Scanner after, bool recolor) {
   const uint16_t left = before.pending ? min(before.x, after.x) : after.x;
   const uint8_t top = min(before.top, after.top);
   const uint8_t bottom = max(before.bottom, after.bottom);
@@ -163,7 +164,7 @@ void paintPart(Scanner before, Scanner after) {
       const uint16_t next = min(aEdge, bEdge);
       if (next == kNoEdge) break;
 
-      if (a.color != b.color) {
+      if (a.color != b.color || (recolor && b.color != 0)) {
         if (first == kNoEdge) first = edge;
         lastDirty = next;
         paintRange(left, edge, next, b.color);
@@ -208,11 +209,16 @@ void drawBlush(uint8_t shade) {
 }
 
 void drawStep(const Step &current) {
+  const bool recolor = current.tint != previous.tint;
+  if (recolor) {
+    const uint16_t *colors = current.tint ? &kFailurePalettes[(current.tint - 1) * 4] : kPalette;
+    memcpy_P(palette, colors, sizeof(palette));
+  }
   bool changed = false;
   for (uint8_t i = 0; i < 3; ++i) {
-    if (samePart(previous.parts[i], current.parts[i])) continue;
+    if (!recolor && samePart(previous.parts[i], current.parts[i])) continue;
     if (!changed) lcd.startWrite();
-    paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2));
+    paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2), recolor);
     changed = true;
   }
   const uint8_t blush = blushEnabled ? current.blush : 0;
@@ -241,11 +247,10 @@ void startClip(uint8_t index) {
 }
 
 void setLoginState(bool login) {
-  if (!login) pendingLogin = false;
-  if (login == (faceState == FaceState::LoggedIn)) return;
   if (login) {
+    if (faceState == FaceState::LoggedIn) return;
     if (faceState == FaceState::PasswordEntry && playing) {
-      pendingLogin = true;
+      pendingAuth = AuthResult::Success;
       return;
     }
     const bool waking = faceState == FaceState::Sleeping;
@@ -253,6 +258,8 @@ void setLoginState(bool login) {
     randomSeed(micros());
     startClip(waking ? kWakeGreetingClip : kLoginGreetingClip);
   } else {
+    pendingAuth = AuthResult::None;
+    if (faceState != FaceState::LoggedIn && faceState != FaceState::PasswordEntry) return;
     faceState = FaceState::LoggedOut;
     playing = false;
     nextEvent = 0;
@@ -260,6 +267,16 @@ void setLoginState(bool login) {
     idleStartedAt = millis();
   }
   Serial.println(login ? F("Login_Idle") : F("Logout_Idle"));
+}
+
+void showLoginFailure() {
+  if (faceState != FaceState::PasswordEntry) return;
+  if (playing) {
+    pendingAuth = AuthResult::Failure;
+    return;
+  }
+  startClip(kLoginFailureClip);
+  Serial.println(F("Login_Failed"));
 }
 
 void beginPasswordEntry() {
@@ -284,6 +301,7 @@ void readModeCommand() {
         if (strcmp(modeCommand, "login") == 0) setLoginState(true);
         else if (strcmp(modeCommand, "logout") == 0) setLoginState(false);
         else if (strcmp(modeCommand, "typing") == 0) beginPasswordEntry();
+        else if (strcmp(modeCommand, "fail") == 0) showLoginFailure();
         else if (strcmp(modeCommand, "blush on") == 0) setBlushEnabled(true);
         else if (strcmp(modeCommand, "blush off") == 0) setBlushEnabled(false);
       }
@@ -312,7 +330,7 @@ void setup() {
     fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
   }
   for (uint8_t i = 0; i < 3; ++i) {
-    paintPart(Scanner(), Scanner(previous.parts[i], i < 2));
+    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
   }
   lcd.endWrite();
   lcd.setDisplayEnabled(true);
@@ -339,9 +357,14 @@ void loop() {
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
   if (stepIndex == clipEnd) {
     playing = false;
-    if (pendingLogin) {
-      pendingLogin = false;
+    const AuthResult finishedAuth = pendingAuth;
+    pendingAuth = AuthResult::None;
+    if (finishedAuth == AuthResult::Success) {
       setLoginState(true);
+      return;
+    }
+    if (finishedAuth == AuthResult::Failure) {
+      showLoginFailure();
       return;
     }
     idleStartedAt = millis();
