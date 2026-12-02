@@ -1,0 +1,517 @@
+"""Rasterize animated LCD faces and pack per-row color changes."""
+import argparse
+from collections import Counter
+from dataclasses import dataclass, replace
+from math import ceil
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+FPS = 30
+SCALE = 4
+STAGE = 64
+SHARED_ROW = 32
+COVERAGE_LEVELS = (2, 8, 14)
+RGB = np.array([[0, 0, 0], [24, 68, 85], [65, 152, 185], [135, 232, 255]], dtype=np.uint16)
+AMBER_RGB = np.array([[8, 4, 0], [76, 54, 21], [169, 122, 50], [255, 185, 77]], dtype=np.uint16)
+
+# Static accents sit beyond the moving parts so they never need to be redrawn.
+AMBER_CHROME = (
+    (24, 40, 272, 1, (64, 32, 8)), (24, 199, 272, 1, (64, 32, 8)),
+    (23, 41, 1, 158, (64, 32, 8)), (296, 41, 1, 158, (64, 32, 8)),
+    (28, 40, 25, 1, (173, 83, 16)), (267, 40, 25, 1, (173, 83, 16)),
+    (28, 199, 25, 1, (173, 83, 16)), (267, 199, 25, 1, (173, 83, 16)),
+    (36, 54, 8, 3, (255, 167, 56)), (48, 54, 4, 3, (143, 63, 8)),
+    (268, 184, 3, 2, (116, 55, 8)), (274, 184, 3, 2, (155, 73, 8)),
+    (280, 184, 3, 2, (196, 96, 16)),
+)
+
+
+@dataclass(frozen=True)
+class Glyph:
+    width: float
+    height: float
+    bend: float
+    slant: float = 0
+    hollow: float = 0
+    lid: float = 0
+    chevron: float = 0
+
+
+@dataclass(frozen=True)
+class Face:
+    left: Glyph
+    right: Glyph
+    mouth: Glyph
+    gaze: int = 0
+    rise: int = 0
+    mouth_lift: int = 0
+    eye_tilt: int = 0
+
+
+REST = Face(Glyph(17, 16, -1, -2.5), Glyph(17, 15, -1, 2.5), Glyph(9, 2, 3))
+BLINK = Face(Glyph(17, 1.6, 2, -1), Glyph(17, 1.6, 2, 1), REST.mouth)
+LEFT = Face(Glyph(16, 15, -1, -3), Glyph(17, 20, 0, 1), Glyph(8, 2.1, 1), -8, 0)
+RIGHT = Face(Glyph(16, 20, -1, -1), Glyph(17, 15, -1, 3), Glyph(8, 2.1, 1), 8, -1)
+HAPPY = Face(Glyph(19, 3, -8, -.5), Glyph(19, 3, -8, .5), Glyph(17, 7, 5, 0, 0.48), 0, -3)
+LAUGH = Face(HAPPY.left, HAPPY.right, Glyph(18, 10, 5, 0, .54), 0, -5)
+STARTLED = Face(Glyph(15, 22, 0, -1), Glyph(16, 23, 0, 1), Glyph(8, 12, 0, 0, .59), 0, -5)
+DOUBT = Face(Glyph(18, 6, 1, -4), Glyph(16, 19, -1, -3), Glyph(8, 2, -2, 4), 5, 0)
+SLEEP = Face(Glyph(17, 2, 3, -1), Glyph(17, 2, 3, 1), Glyph(4, 3, 0, 0, .30), -1, 5)
+
+# Key poses include the anticipation and the rebound after a move.
+TUCK = Face(Glyph(20, 11, 1, -2), Glyph(20, 11, 1, 2), Glyph(10, 2, 1), 0, 4)
+STRETCH = Face(Glyph(15, 20, -2, -3), Glyph(16, 19, -2, 3), Glyph(9, 3, 4), 0, -4)
+LEFT_CUE = replace(TUCK, gaze=4, rise=2)
+LEFT_PAST = Face(Glyph(15, 15, -2, -4), Glyph(15, 22, -1, 2), Glyph(9, 2, 1), -14, -2)
+RIGHT_PAST = Face(Glyph(15, 22, -1, -2), Glyph(15, 15, -2, 4), Glyph(9, 2, 1), 14, -2)
+LAUGH_TOP = Face(Glyph(22, 2.6, -10, -.5), Glyph(21, 2.8, -10, .5),
+                 Glyph(18, 13, 6, 0, .60), 0, -11)
+LAUGH_DOWN = replace(HAPPY, mouth=Glyph(21, 5, 6, 0, .42), rise=1)
+GASP_PREP = replace(TUCK, mouth=Glyph(7, 2, -1), rise=6)
+GASP_PEAK = Face(Glyph(13, 25, -1, -2), Glyph(14, 25, -1, 2),
+                 Glyph(8, 16, 0, 0, .62), 0, -11)
+DROWSY_DIP = replace(SLEEP, mouth=Glyph(5, 4, 0, 0, .40), rise=9)
+
+KEYS = (
+    (0, REST, "soft"), (25, REST, "soft"), (32, STRETCH, "in"),
+    (38, BLINK, "out"), (40, BLINK, "soft"), (46, STRETCH, "out"), (52, REST, "soft"),
+    (56, REST, "soft"), (62, LEFT_CUE, "soft"), (70, LEFT_PAST, "out"), (77, LEFT, "out"),
+    (84, LEFT, "soft"), (98, RIGHT_PAST, "soft"), (106, RIGHT, "out"), (112, RIGHT, "soft"),
+    (121, REST, "soft"),
+    (128, REST, "soft"), (136, TUCK, "in"), (145, LAUGH_TOP, "out"),
+    (154, LAUGH_DOWN, "soft"), (163, LAUGH, "out"), (171, HAPPY, "out"), (182, REST, "soft"),
+    (191, REST, "soft"), (199, GASP_PREP, "in"), (208, GASP_PEAK, "out"),
+    (220, STARTLED, "out"), (228, STARTLED, "soft"), (242, DOUBT, "soft"),
+    (251, DOUBT, "soft"), (264, REST, "out"),
+    (273, REST, "soft"), (291, SLEEP, "in"), (307, DROWSY_DIP, "soft"),
+    (317, SLEEP, "out"), (325, SLEEP, "soft"), (337, REST, "out"), (360, REST, "soft"),
+)
+
+AMBER_REST_EYE = Glyph(20.8, 15, 0)
+AMBER_REST = Face(AMBER_REST_EYE, AMBER_REST_EYE, Glyph(7.75, 1, 0), rise=2)
+AMBER_NARROW_EYE = replace(AMBER_REST_EYE, height=14)
+AMBER_LEFT = replace(AMBER_REST, gaze=-8, left=AMBER_NARROW_EYE)
+AMBER_RIGHT = replace(AMBER_REST, gaze=8, right=AMBER_NARROW_EYE)
+
+
+def amber_lid_pose(lid):
+    eye = replace(AMBER_REST_EYE, lid=lid)
+    return replace(AMBER_REST, left=eye, right=eye)
+
+
+AMBER_CLIPS = (
+    (
+        (0, AMBER_REST, "soft"),
+        (6, amber_lid_pose(.82), "in-cubic"), (8, amber_lid_pose(1), "out"),
+        (15, amber_lid_pose(1), "soft"), (19, amber_lid_pose(.22), "out"),
+        (26, AMBER_REST, "out"), (29, amber_lid_pose(.055), "soft"),
+        (35, AMBER_REST, "out"), (36, AMBER_REST, "soft"),
+    ),
+    (
+        (0, AMBER_REST, "soft"), (16, replace(AMBER_LEFT, gaze=-9), "soft"), (24, AMBER_LEFT, "out"),
+        (40, AMBER_LEFT, "soft"), (62, AMBER_REST, "soft"), (64, AMBER_REST, "soft"),
+    ),
+    (
+        (0, AMBER_REST, "soft"), (16, replace(AMBER_RIGHT, gaze=9), "soft"), (24, AMBER_RIGHT, "out"),
+        (38, AMBER_RIGHT, "soft"), (59, AMBER_REST, "soft"), (61, AMBER_REST, "soft"),
+    ),
+)
+
+LOGIN_REST = replace(AMBER_REST, mouth=Glyph(12, 1.55, 5))
+LOGIN_WELCOME_EYE = replace(AMBER_REST_EYE, lid=.14)
+LOGIN_WELCOME = replace(LOGIN_REST, left=LOGIN_WELCOME_EYE, right=LOGIN_WELCOME_EYE,
+                        mouth=Glyph(14.5, 1.7, 7), mouth_lift=8)
+LOGIN_CLOSED_EYE = replace(AMBER_REST_EYE, lid=1)
+LOGIN_BLINK = replace(LOGIN_WELCOME, left=LOGIN_CLOSED_EYE, right=LOGIN_CLOSED_EYE)
+LOGIN_KEYS = (
+    (0, LOGIN_REST, "soft"), (20, LOGIN_REST, "soft"), (40, LOGIN_WELCOME, "soft"),
+    (48, LOGIN_WELCOME, "soft"), (54, LOGIN_BLINK, "in-cubic"), (56, LOGIN_BLINK, "soft"),
+    (66, LOGIN_WELCOME, "out"), (72, LOGIN_WELCOME, "soft"),
+    (95, LOGIN_REST, "soft"), (108, LOGIN_REST, "soft"),
+)
+
+LOGIN_SLOW_BLINK = replace(LOGIN_REST, left=LOGIN_CLOSED_EYE, right=LOGIN_CLOSED_EYE)
+LOGIN_WINK = replace(LOGIN_REST, left=LOGIN_CLOSED_EYE, mouth=Glyph(13, 1.65, 6), mouth_lift=3)
+LOGIN_BROAD_SMILE = replace(LOGIN_REST, mouth=Glyph(16, 1.8, 7.2), mouth_lift=3)
+LOGIN_TILT = replace(LOGIN_REST, gaze=4, eye_tilt=5,
+                     mouth=replace(LOGIN_REST.mouth, slant=-2.5))
+LOGIN_NOD = replace(LOGIN_REST, rise=8, left=LOGIN_WELCOME_EYE, right=LOGIN_WELCOME_EYE)
+LOGIN_SMILING_EYE = Glyph(18, 2.5, -6.5)
+LOGIN_EYE_SMILE = replace(LOGIN_BROAD_SMILE, left=LOGIN_SMILING_EYE, right=LOGIN_SMILING_EYE)
+LOGIN_UPWARD_EYE = replace(AMBER_REST_EYE, height=16.5)
+LOGIN_LOOK_UP = replace(LOGIN_REST, left=LOGIN_UPWARD_EYE, right=LOGIN_UPWARD_EYE, rise=-9, mouth_lift=-3)
+LOGIN_IDLE_VARIANTS = {
+    "Slow-Blink": (
+        (0, LOGIN_REST, "soft"), (15, LOGIN_REST, "soft"), (30, LOGIN_SLOW_BLINK, "in"),
+        (34, LOGIN_SLOW_BLINK, "soft"), (51, LOGIN_REST, "out"), (82, LOGIN_REST, "soft"),
+    ),
+    "Wink": (
+        (0, LOGIN_REST, "soft"), (13, LOGIN_REST, "soft"), (23, LOGIN_WINK, "in-cubic"),
+        (30, LOGIN_WINK, "soft"), (42, LOGIN_REST, "out"), (75, LOGIN_REST, "soft"),
+    ),
+    "Smile": (
+        (0, LOGIN_REST, "soft"), (15, LOGIN_REST, "soft"), (31, LOGIN_BROAD_SMILE, "soft"),
+        (48, LOGIN_BROAD_SMILE, "soft"), (69, LOGIN_REST, "soft"), (84, LOGIN_REST, "soft"),
+    ),
+    "Head-Tilt": (
+        (0, LOGIN_REST, "soft"), (12, LOGIN_REST, "soft"), (31, LOGIN_TILT, "soft"),
+        (48, LOGIN_TILT, "soft"), (69, LOGIN_REST, "soft"), (86, LOGIN_REST, "soft"),
+    ),
+    "Side-Look": (
+        (0, LOGIN_REST, "soft"), (12, LOGIN_REST, "soft"), (28, replace(LOGIN_REST, gaze=-11), "soft"),
+        (42, replace(LOGIN_REST, gaze=-11), "soft"), (59, replace(LOGIN_REST, gaze=11), "soft"),
+        (71, replace(LOGIN_REST, gaze=11), "soft"), (88, LOGIN_REST, "soft"), (98, LOGIN_REST, "soft"),
+    ),
+    "Nod": (
+        (0, LOGIN_REST, "soft"), (14, LOGIN_REST, "soft"), (31, LOGIN_NOD, "soft"),
+        (36, LOGIN_NOD, "soft"), (51, replace(LOGIN_REST, rise=-2), "out"),
+        (62, LOGIN_REST, "soft"), (78, LOGIN_REST, "soft"),
+    ),
+    "Eye-Smile": (
+        (0, LOGIN_REST, "soft"), (12, LOGIN_REST, "soft"), (33, LOGIN_EYE_SMILE, "soft"),
+        (52, LOGIN_EYE_SMILE, "soft"), (74, LOGIN_REST, "soft"), (88, LOGIN_REST, "soft"),
+    ),
+    "Look-Up": (
+        (0, LOGIN_REST, "soft"), (14, LOGIN_REST, "soft"), (32, LOGIN_LOOK_UP, "soft"),
+        (51, LOGIN_LOOK_UP, "soft"), (70, LOGIN_REST, "soft"), (84, LOGIN_REST, "soft"),
+    ),
+}
+
+EXCITED_EYE_SCALE = 0.9
+EXCITED_EYE = Glyph(13.75 * EXCITED_EYE_SCALE, 12.65 * EXCITED_EYE_SCALE, 0)
+EXCITED_SQUEEZED_EYE = replace(EXCITED_EYE, lid=1)
+EXCITED_SQUEEZE = replace(LOGIN_REST, left=EXCITED_SQUEEZED_EYE, right=EXCITED_SQUEEZED_EYE,
+                          mouth=Glyph(9.5, 1.5, 0), rise=3, mouth_lift=6)
+EXCITED_FACE = replace(EXCITED_SQUEEZE, left=replace(EXCITED_EYE, chevron=1),
+                       right=replace(EXCITED_EYE, chevron=-1), rise=0, mouth_lift=25)
+EXCITED_KEYS = (
+    (0, LOGIN_REST, "soft"), (12, LOGIN_REST, "soft"), (19, EXCITED_SQUEEZE, "in-cubic"),
+    (26, replace(EXCITED_FACE, rise=-7), "out"), (34, replace(EXCITED_FACE, rise=2), "soft"),
+    (41, replace(EXCITED_FACE, rise=-3), "out"), (52, EXCITED_FACE, "soft"),
+    (72, EXCITED_FACE, "soft"), (80, replace(EXCITED_SQUEEZE, rise=0), "in"),
+    (91, LOGIN_REST, "out"), (108, LOGIN_REST, "soft"),
+)
+
+CURIOUS_FACE = replace(LOGIN_REST, left=replace(AMBER_REST_EYE, height=17.5),
+                       mouth=Glyph(1.6, 1.6, 0), gaze=11)
+CURIOUS_KEYS = (
+    (0, LOGIN_REST, "soft"), (8, LOGIN_REST, "soft"),
+    (14, replace(LOGIN_REST, gaze=-2), "in"),
+    (25, replace(CURIOUS_FACE, gaze=13), "out"), (33, CURIOUS_FACE, "out"),
+    (66, CURIOUS_FACE, "soft"), (89, LOGIN_REST, "soft"), (108, LOGIN_REST, "soft"),
+)
+
+
+def mix(a, b, t):
+    return a + (b - a) * t
+
+
+def blend_glyph(a, b, t):
+    return Glyph(*(mix(getattr(a, name), getattr(b, name), t) for name in vars(a)))
+
+
+def eased(t, curve):
+    if curve == "in":
+        return t * t
+    if curve == "in-cubic":
+        return t ** 3
+    if curve == "out":
+        return 1 - (1 - t) ** 2
+    return t * t * (3 - 2 * t)
+
+
+def motion_frames(shape_steps, keys=KEYS, *, fixed_mouth=False, mouth_y=156):
+    poses = []
+    for (start, a, _), (end, b, curve) in zip(keys, keys[1:]):
+        eyelid_motion = any(eye.lid for eye in (a.left, a.right, b.left, b.right))
+        for tick in range(start, end):
+            t = eased((tick - start) / (end - start), curve)
+            shape_step = t if eyelid_motion else round(t * shape_steps) / shape_steps
+            poses.append(Face(
+                left=blend_glyph(a.left, b.left, shape_step),
+                right=blend_glyph(a.right, b.right, shape_step),
+                mouth=blend_glyph(a.mouth, b.mouth, shape_step),
+                gaze=round(mix(a.gaze, b.gaze, t)),
+                rise=round(mix(a.rise, b.rise, t)),
+                mouth_lift=round(mix(a.mouth_lift, b.mouth_lift, t)),
+                eye_tilt=round(mix(a.eye_tilt, b.eye_tilt, t)),
+            ))
+    for t, left in enumerate(poses):
+        right = poses[max(0, t - 1)]
+        if left.right.lid or right.right.lid:
+            right = left
+        mouth = poses[0] if fixed_mouth else poses[max(0, t - 2)]
+        mouth_center = mouth_y + mouth.rise * 2 // 3 - mouth.mouth_lift
+        yield ((left.left, 103 + left.gaze, 104 + left.rise + left.eye_tilt),
+               (right.right, 217 + right.gaze, 104 + right.rise - right.eye_tilt),
+               (mouth.mouth, 160 + mouth.gaze // 3, mouth_center))
+
+
+def clip_frames(clips, shape_steps, logout_count, amber):
+    for index, keys in enumerate(clips):
+        logout = index < logout_count
+        poses = motion_frames(shape_steps, keys, fixed_mouth=logout,
+                              mouth_y=144 if amber and not logout else 156)
+        for tick, positions in enumerate(poses):
+            yield logout, tick, positions
+
+
+def quantize_coverage(filled):
+    height, width = (extent // SCALE for extent in filled.shape)
+    coverage = filled.reshape(height, SCALE, width, SCALE).sum(axis=(1, 3))
+    return np.digitize(coverage, COVERAGE_LEVELS).astype(np.uint8)
+
+
+def raster(shape, lower_curve_power=4.0, upper_curve_power=4.0, *,
+           output_scale=1.0, center=STAGE / 2):
+    y, x = np.mgrid[:STAGE * SCALE, :STAGE * SCALE]
+    x = ((x + 0.5) / SCALE - center) / output_scale
+    y = ((y + 0.5) / SCALE - center) / output_scale
+    nx = x / shape.width
+    midline = shape.bend * (1 - nx**2) + shape.slant * nx
+    top = np.abs(nx) < 1
+    curve_power = np.where(y > midline, lower_curve_power, upper_curve_power)
+    height_at_x = shape.height * np.sqrt(np.clip(1 - np.abs(nx)**curve_power, 0, 1))
+    filled = top & (np.abs(y - midline) <= height_at_x)
+    if shape.hollow > 0.06:
+        inner = np.abs(nx) < shape.hollow
+        void_height = shape.height * shape.hollow * np.sqrt(np.clip(1 - (nx / shape.hollow)**2, 0, 1))
+        filled &= ~(inner & (np.abs(y - midline) < void_height))
+    return quantize_coverage(filled)
+
+
+def raster_eye(shape):
+    # Keep the closed and smiling silhouettes, then introduce the larger,
+    # softer shape progressively as the eye opens.
+    openness = min(max((shape.height - 4) / (15 - 4), 0.0), 1.0)
+    scaled = replace(shape, width=shape.width * 1.16 * (1 + 0.05 * openness),
+                     height=shape.height * 1.06 * (1 + 0.12 * openness))
+    return raster(scaled, lower_curve_power=4.0 - 0.55 * openness)
+
+
+def raster_chevron(shape, output_scale):
+    radius = 2.15 * EXCITED_EYE_SCALE
+    arm_y = shape.height * abs(shape.chevron)
+    half_stage = max(STAGE // 2, ceil((max(shape.width, arm_y) + radius) * output_scale) + 1)
+    samples = 2 * half_stage * SCALE
+    y, x = np.mgrid[:samples, :samples]
+    x = ((x + .5) / SCALE - half_stage) / output_scale * np.sign(shape.chevron)
+    y = np.abs((y + .5) / SCALE - half_stage) / output_scale
+    # Fold the two arms across the horizontal center and draw the distance to one segment.
+    x -= shape.width
+    arm_x = -2 * shape.width
+    along = np.clip((x * arm_x + y * arm_y) / (arm_x ** 2 + arm_y ** 2), 0, 1)
+    return quantize_coverage((x - along * arm_x) ** 2 + (y - along * arm_y) ** 2 <= radius ** 2)
+
+
+def raster_amber_eye(shape, output_scale):
+    if shape.chevron:
+        return raster_chevron(shape, output_scale)
+    if shape.lid:
+        # Keep the lower contour fixed and shade the fractional edge of the moving eyelid.
+        open_eye = raster_amber_eye(AMBER_REST_EYE, output_scale)
+        rows = np.flatnonzero(open_eye.any(axis=1))
+        boundary = mix(rows[0], rows[-1] + 1, shape.lid)
+        top = int(boundary)
+        shade = np.digitize((top + 1 - boundary) * SCALE ** 2, COVERAGE_LEVELS)
+        open_eye[:top] = 0
+        open_eye[top] = np.minimum(open_eye[top], shade)
+        return open_eye
+
+    openness = min(max((shape.height - 4) / 10, 0.0), 1.0)
+    curve_power = mix(4.0, 8.0, openness)
+    # The final column must be empty because packed rows reserve it for the closing edge.
+    center = (STAGE - 1) / 2 if output_scale > 1 else STAGE / 2
+    return raster(shape, lower_curve_power=curve_power, upper_curve_power=curve_power,
+                  output_scale=output_scale, center=center)
+
+
+def raster_amber_mouth(shape):
+    # Fractional width softens the ends of the bar without changing its height.
+    distance = np.abs((np.arange(STAGE * SCALE) + 0.5) / SCALE - STAGE / 2)
+    return quantize_coverage((distance[:, None] < shape.height) & (distance[None, :] < shape.width))
+
+
+def glyph_rows(pixels):
+    active = np.flatnonzero(np.any(pixels, axis=1))
+    if not len(active):
+        return 0, [b"\x00"]
+    top = int(active[0])
+    bottom = int(active[-1]) + 1
+    rows = []
+    for row in pixels[top:bottom]:
+        changes = np.flatnonzero(np.diff(np.r_[0, row, 0]))
+        assert len(changes) < SHARED_ROW and changes.max(initial=0) < STAGE
+        rows.append(bytes([len(changes), *((int(x) << 2) | int(row[x]) for x in changes)]))
+    return top, rows
+
+
+def pack_atlas(atlas):
+    frequencies = Counter(row for _, rows in atlas for row in rows)
+    profitable = [(count * (len(row) - 1) - len(row) - 2, row)
+                  for row, count in frequencies.items()]
+    frequent = [row for saving, row in sorted(profitable, reverse=True)[:256 - SHARED_ROW] if saving > 0]
+    offsets, dictionary = [], bytearray()
+    for row in frequent:
+        offsets.append(len(dictionary))
+        dictionary.extend(row)
+    row_ids = {row: SHARED_ROW + i for i, row in enumerate(frequent)}
+    entries, stream = [], bytearray()
+    for top, rows in atlas:
+        entries.append((len(stream), top, len(rows)))
+        for source in rows:
+            if source in row_ids:
+                stream.append(row_ids[source])
+            else:
+                stream.extend(source)
+    return entries, stream, offsets, dictionary
+
+
+def palette565(colors):
+    return ((colors[:, 0] >> 3) << 11) | ((colors[:, 1] >> 2) << 5) | (colors[:, 2] >> 3)
+
+
+def expand565(colors):
+    red, green, blue = (colors >> 11) & 31, (colors >> 5) & 63, colors & 31
+    return np.stack(((red << 3) | (red >> 2), (green << 2) | (green >> 4),
+                     (blue << 3) | (blue >> 2)), axis=-1).astype(np.uint8)
+
+
+def cpp_array(name, kind, values):
+    lines = [", ".join(str(v) for v in values[i:i + 20]) for i in range(0, len(values), 20)]
+    return f"const {kind} {name}[] PROGMEM = {{\n  " + ",\n  ".join(lines) + "\n};\n"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--header", type=Path, help="Write packed firmware data in addition to preview frames")
+    parser.add_argument("--preview", type=Path, required=True)
+    parser.add_argument("--shape-steps", type=int, default=5)
+    parser.add_argument("--eye-scale", type=float, choices=(1.0, 1.5, 2.0), default=1.0)
+    parser.add_argument("--theme",
+                        choices=("blue", "amber", "amber-login", "amber-login-variations",
+                                 "amber-excited", "amber-curious", "amber-firmware"),
+                        default="blue")
+    args = parser.parse_args()
+    firmware = args.theme == "amber-firmware"
+    logout_count = len(AMBER_CLIPS) if args.theme == "amber" or firmware else 0
+    amber = args.theme != "blue"
+    colors = AMBER_RGB if amber else RGB
+    clips = AMBER_CLIPS if amber else (KEYS,)
+    if args.theme == "amber-login":
+        clips = (LOGIN_KEYS,)
+    elif args.theme == "amber-login-variations":
+        clips = tuple(LOGIN_IDLE_VARIANTS.values())
+    elif args.theme == "amber-excited":
+        clips = (EXCITED_KEYS,)
+    elif args.theme == "amber-curious":
+        clips = (CURIOUS_KEYS,)
+    elif firmware:
+        clips += tuple(LOGIN_IDLE_VARIANTS.values())
+    palette = palette565(colors)
+    preview_palette = expand565(palette) if amber else colors.astype(np.uint8)
+    chrome = AMBER_CHROME if amber else ()
+    chrome_colors = palette565(np.array([rect[4] for rect in chrome], dtype=np.uint16)) if chrome else ()
+    # The 1.5x amber eye fits within the existing 6-bit edge coordinates.
+    native_amber_eye = amber and args.eye_scale == 1.5
+    raster_eye_scale = args.eye_scale if native_amber_eye else 1.0
+    eye_scale_twice = 2 if native_amber_eye else int(args.eye_scale * 2)
+    frames = []
+    clip_starts = []
+    atlas = []
+    pointers = {}
+    preview = args.preview
+    preview.mkdir(parents=True, exist_ok=True)
+    poses = clip_frames(clips, args.shape_steps, logout_count, amber)
+    for frame_index, (logout, clip_tick, positions) in enumerate(poses):
+        parts = []
+        screen = np.zeros((240, 320), dtype=np.uint8)
+        for part_index, (glyph, cx, cy) in enumerate(positions):
+            is_eye = part_index < 2
+            if is_eye:
+                pixels = raster_amber_eye(glyph, raster_eye_scale) if amber else raster_eye(glyph)
+            else:
+                pixels = raster_amber_mouth(glyph) if logout else raster(glyph)
+            assert not any(np.any(edge) for edge in (pixels[0], pixels[-1], pixels[:, -1]))
+            assert (native_amber_eye and is_eye) or not np.any(pixels[:, 0])
+            if is_eye and eye_scale_twice != 2:
+                repeats = np.diff(np.arange(len(pixels) + 1) * eye_scale_twice // 2)
+            size = len(pixels) * eye_scale_twice // 2 if is_eye else len(pixels)
+            x, y = cx - size // 2, cy - size // 2
+            assert 0 <= x and x + size <= 320 and 0 <= y and y + size <= 240
+            if args.header:
+                if pixels.shape != (STAGE, STAGE):
+                    parser.error("This expression exceeds the packed glyph size. Omit --header to render a preview.")
+                key = pixels.tobytes()
+                if key not in pointers:
+                    pointers[key] = len(atlas)
+                    atlas.append(glyph_rows(pixels))
+                parts.extend((pointers[key], x, y))
+            if is_eye and eye_scale_twice != 2:
+                pixels = pixels.repeat(repeats, axis=0).repeat(repeats, axis=1)
+            patch = screen[y:y + size, x:x + size]
+            assert not np.any(patch[pixels != 0])
+            patch[pixels != 0] = pixels[pixels != 0]
+        if args.header:
+            if clip_tick == 0:
+                clip_starts.append(len(frames))
+            if clip_tick and frames[-1][1:] == parts:
+                frames[-1][0] += 1
+            else:
+                frames.append([1, *parts])
+        rendered = preview_palette[screen]
+        for (x, y, width, height, _), color in zip(chrome, chrome_colors):
+            assert not np.any(screen[y:y + height, x:x + width])
+            rendered[y:y + height, x:x + width] = expand565(color)
+        Image.fromarray(rendered).save(preview / f"frame-{frame_index:03}.png")
+    if not args.header:
+        return
+    glyphs, stream, offsets, dictionary = pack_atlas(atlas)
+    lines = ["#pragma once\n#include <avr/pgmspace.h>\n#include <stdint.h>\n",
+             f"constexpr uint16_t kFramePeriodUs = {1000000 // FPS};\nconstexpr uint8_t kStage = {STAGE};\n",
+             f"constexpr uint8_t kEyeScaleTwice = {eye_scale_twice};\n",
+             f"constexpr uint8_t kSharedRow = {SHARED_ROW};\n",
+             "struct GlyphEntry { uint16_t offset; uint8_t top, height; };\n",
+             "struct Part { uint8_t glyph, x, y; };\n",
+             "struct Step { uint8_t ticks; Part parts[3]; };\n",
+             "const GlyphEntry kGlyphs[] PROGMEM = {\n" + ",\n".join(
+                 f"  {{{offset}, {top}, {height}}}" for offset, top, height in glyphs) + "\n};\n",
+             "const Step kSteps[] PROGMEM = {\n" + ",\n".join(
+                 "  {" + str(entry[0]) + ", {" + ", ".join(
+                     "{" + ", ".join(map(str, entry[i:i+3])) + "}" for i in (1, 4, 7)
+                 ) + "}}" for entry in frames
+             ) + "\n};\n",
+             cpp_array("kGlyphData", "uint8_t", list(stream)),
+             cpp_array("kFrequentRowOffsets", "uint16_t", offsets),
+             cpp_array("kFrequentRows", "uint8_t", list(dictionary)),
+             cpp_array("kPalette", "uint16_t", palette.tolist())]
+    if chrome:
+        lines += ["struct ChromeRect { uint16_t x; uint8_t y; uint16_t width; uint8_t height; uint16_t color; };\n",
+                  "const ChromeRect kChrome[] PROGMEM = {\n" + ",\n".join(
+                      f"  {{{x}, {y}, {width}, {height}, {color}}}"
+                      for (x, y, width, height, _), color in zip(chrome, chrome_colors)
+                  ) + "\n};\n"]
+    if amber:
+        clip_ranges = list(zip(clip_starts, clip_starts[1:] + [len(frames)]))
+        for index, (first, end) in enumerate(clip_ranges):
+            rest = clip_starts[logout_count if index >= logout_count else 0]
+            assert frames[first][1:] == frames[end - 1][1:] == frames[rest][1:]
+        lines += ["struct Clip { uint16_t first, end; };\n",
+                  "const Clip kClips[] PROGMEM = {\n" + ",\n".join(
+                      f"  {{{first}, {end}}}" for first, end in clip_ranges
+                  ) + "\n};\n"]
+        if firmware:
+            lines.append(f"constexpr uint8_t kLoginClipFirst = {logout_count};\n")
+    if eye_scale_twice % 2 == 0:
+        lines.insert(3, f"constexpr uint8_t kEyeScale = {eye_scale_twice // 2};\n")
+    assert len(glyphs) <= 256 and len(stream) < 65536 and all(0 < entry[0] < 256 for entry in frames)
+    args.header.write_text("\n".join(lines), encoding="ascii")
+    size = (len(glyphs)*4 + len(frames)*10 + len(stream) + 2*len(offsets)
+            + len(dictionary) + len(colors)*2 + len(chrome)*8 + (len(clips)*4 if amber else 0))
+    print(f"{len(glyphs)} glyphs, {len(frames)} steps, {size} bytes of packed animation")
+
+
+if __name__ == "__main__":
+    main()
