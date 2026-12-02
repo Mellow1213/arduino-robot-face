@@ -10,14 +10,13 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 
 | 항목 | 파일 |
 | --- | --- |
-| Windows 테스트 앱 | [실행 파일 다운로드](AmberRobotFaceTester/AmberRobotFaceTester.exe?raw=true) · [C# 소스](AmberRobotFaceTester/AmberRobotFaceTester.cs) |
+| **Amber Robot Face (Windows)** | [실행 파일 다운로드](AmberRobotFaceTester/AmberRobotFaceTester.exe?raw=true) · [C# 소스](AmberRobotFaceTester/AmberRobotFaceTester.cs) |
 | Uno R3 스케치 | [스케치 ZIP 다운로드](Amber-Robot-Face-Uno.zip?raw=true) · [메인 스케치](AmberRobotFaceUno/AmberRobotFaceUno.ino) · [애니메이션 데이터](AmberRobotFaceUno/FaceMedia.h) · [화면 드라이버](AmberRobotFaceUno/OpenDrainIli9341.cpp) |
 
-## Uno 업로드와 앱 연결
+## Uno R3 스케치 업로드
 
 1. 스케치 ZIP을 풀고 Arduino IDE 2에서 `AmberRobotFaceUno/AmberRobotFaceUno.ino`를 엽니다. 압축을 푼 폴더의 헤더와 드라이버도 함께 사용합니다.
 2. 보드 매니저에서 **Arduino AVR Boards**를 설치하고 **도구 → 보드 → Arduino Uno**와 연결된 COM 포트를 선택합니다. **검증**을 누른 뒤 **업로드**합니다.
-3. Windows 테스트 앱을 열고 같은 COM 포트를 선택해 **연결**을 누릅니다. 앱은 `115200 baud`를 사용합니다.
 
 ### 하드웨어 연결
 
@@ -31,7 +30,13 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 
 화면, 다이얼, 피에조는 공통 `GND`를 사용합니다.
 
-## 테스트 앱
+## Amber Robot Face 앱 사용 방법
+
+Amber Robot Face는 Windows에서 Uno R3의 얼굴 애니메이션과 피에조 알림음을 시험하는 앱입니다. USB 시리얼로 명령을 보내고 보드가 응답한 상태를 화면에 표시합니다.
+
+1. Uno에 스케치를 올리고 USB로 연결한 뒤 `AmberRobotFaceTester.exe`를 실행합니다.
+2. Uno의 COM 포트를 선택하고 **연결**을 누릅니다. 포트가 목록에 뜨지 않으면 **새로 고침**을 누릅니다.
+3. **입력 시작 → 로그인 성공** 또는 **입력 시작 → 로그인 실패**를 눌러 로그인 흐름을 확인합니다. 화면 아래 **통신 기록**에서 보드 응답을 볼 수 있습니다.
 
 | 버튼 | 동작 |
 | --- | --- |
@@ -41,7 +46,9 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 | **로그아웃** | 기본 대기 화면에서 깜빡임과 곁눈질을 재생합니다. |
 | **완료 알림 테스트** | 눈 깜빡임과 피에조 알림음을 재생합니다. 음량은 B10K 다이얼로 조절합니다. |
 
-애니메이션 버튼으로 15개 동작을 직접 재생할 수 있습니다. **무작위**로 목록의 동작을 골라 재생하고, **이름 편집**으로 버튼 이름을 바꿀 수 있습니다.
+애니메이션 버튼으로 15개 동작을 바로 재생할 수 있습니다. **무작위**는 목록에서 한 동작을 골라 재생합니다. **이름 편집**에서 바꾼 버튼 이름은 Windows 사용자별로 저장됩니다.
+
+### 직접 시리얼 명령 보내기
 
 직접 시리얼 명령을 보내려면 **115200 baud**와 줄바꿈을 선택합니다. 앱 연결을 끊은 뒤 시리얼 모니터를 열면 같은 포트를 사용할 수 있습니다.
 
@@ -55,7 +62,9 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 | `done` | 완료 알림 |
 | `blush off` / `blush on` | 로그인 인사 홍조 끄기 / 켜기 |
 
-Codex 완료 알림을 사용하려면 Codex 사용자 설정의 `notify`에 앱 실행 경로와 `--notify-done`을 등록하고, 테스트 앱을 보드에 연결해 둡니다.
+### Codex 작업 완료 알림
+
+Codex 사용자 설정의 `notify`에 실제 앱 실행 경로와 `--notify-done`을 등록합니다. 앱을 실행해 Uno의 COM 포트에 연결해 두면, Codex 작업 한 턴이 끝날 때 눈 깜빡임과 피에조 알림음이 재생됩니다.
 
 ```toml
 notify = ['C:\path\to\AmberRobotFaceTester.exe', '--notify-done']
