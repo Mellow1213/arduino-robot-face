@@ -441,6 +441,26 @@ def pack_atlas(atlas):
     return entries, stream, offsets, dictionary
 
 
+def pack_steps(frames, block_size):
+    # Store a full frame at each block start, then a tick count and changed fields.
+    offsets, stream = [], bytearray()
+    for index, frame in enumerate(frames):
+        if index % block_size == 0:
+            offsets.append(len(stream))
+            stream.extend(frame)
+            continue
+        previous = frames[index - 1]
+        fields = [field for field in range(1, len(frame)) if frame[field] != previous[field]]
+        ticks = frame[0]
+        mask = sum(1 << (field - 1) for field in fields)
+        record = mask | ((ticks if ticks <= 31 else 0) << 11)
+        stream.extend(record.to_bytes(2, "little"))
+        if ticks > 31:
+            stream.append(ticks)
+        stream.extend(frame[field] for field in fields)
+    return offsets, stream
+
+
 def palette565(colors):
     return ((colors[:, 0] >> 3) << 11) | ((colors[:, 1] >> 2) << 5) | (colors[:, 2] >> 3)
 
@@ -569,6 +589,21 @@ def main():
     if not args.header:
         return
     glyphs, stream, offsets, dictionary = pack_atlas(atlas)
+    step_bytes = len(frames) * (10 + has_blush)
+    if firmware:
+        step_block = 8
+        step_offsets, step_data = pack_steps(frames, step_block)
+        step_lines = [f"constexpr uint8_t kStepBlockSize = {step_block};\n",
+                      cpp_array("kStepOffsets", "uint16_t", step_offsets),
+                      cpp_array("kStepData", "uint8_t", list(step_data))]
+        step_bytes = len(step_data) + 2 * len(step_offsets)
+    else:
+        step_lines = [
+             "const Step kSteps[] PROGMEM = {\n" + ",\n".join(
+                 "  {" + str(entry[0]) + ", {" + ", ".join(
+                     "{" + ", ".join(map(str, entry[i:i+3])) + "}" for i in (1, 4, 7)
+                 ) + "}" + "".join(f", {value}" for value in entry[10:]) + "}" for entry in frames
+             ) + "\n};\n"]
     lines = ["#pragma once\n#include <avr/pgmspace.h>\n#include <stdint.h>\n",
              f"constexpr uint16_t kFramePeriodUs = {1000000 // FPS};\nconstexpr uint8_t kStage = {STAGE};\n",
              f"constexpr uint8_t kEyeScaleTwice = {eye_scale_twice};\n",
@@ -580,11 +615,7 @@ def main():
              + (" uint8_t tint;" if firmware else "") + " };\n",
              "const GlyphEntry kGlyphs[] PROGMEM = {\n" + ",\n".join(
                  f"  {{{offset}, {top}, {height}}}" for offset, top, height in glyphs) + "\n};\n",
-             "const Step kSteps[] PROGMEM = {\n" + ",\n".join(
-                 "  {" + str(entry[0]) + ", {" + ", ".join(
-                     "{" + ", ".join(map(str, entry[i:i+3])) + "}" for i in (1, 4, 7)
-                 ) + "}" + "".join(f", {value}" for value in entry[10:]) + "}" for entry in frames
-             ) + "\n};\n",
+             *step_lines,
              cpp_array("kGlyphData", "uint8_t", list(stream)),
              cpp_array("kFrequentRowOffsets", "uint16_t", offsets),
              cpp_array("kFrequentRows", "uint8_t", list(dictionary)),
@@ -635,7 +666,7 @@ def main():
         lines.insert(3, f"constexpr uint8_t kEyeScale = {eye_scale_twice // 2};\n")
     assert len(glyphs) <= 256 and len(stream) < 65536 and all(0 < entry[0] < 256 for entry in frames)
     args.header.write_text("\n".join(lines), encoding="ascii")
-    size = (len(glyphs)*4 + len(frames)*(10 + has_blush + firmware) + len(stream) + 2*len(offsets)
+    size = (len(glyphs)*4 + step_bytes + len(stream) + 2*len(offsets)
             + len(dictionary) + len(colors)*2 + len(chrome)*8 + (len(clips)*4 if amber else 0))
     print(f"{len(glyphs)} glyphs, {len(frames)} steps, {size} bytes of packed animation")
 

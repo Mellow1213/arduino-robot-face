@@ -5,10 +5,16 @@
 
 #include "FaceMedia.h"
 #include "OpenDrainIli9341.h"
+#include "OpenAILogo.h"
 
 namespace {
 
 constexpr uint16_t kNoEdge = 65535;
+constexpr uint8_t kOpenAILogoX = (320 - kOpenAILogoSize) / 2;
+constexpr uint8_t kOpenAILogoY = (240 - kOpenAILogoSize) / 2;
+constexpr uint16_t kOpenAIFadeCycleMs = 975;
+constexpr uint8_t kOpenAIFadeCount = 2;
+const uint8_t kOpenAIFadeOpacity[] PROGMEM = {24, 82, 150, 218, 255, 232, 172, 102, 38, 0};
 // Direct preview jumps can cross the full 22-pixel range of eye positions.
 constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 22;
 constexpr uint32_t kIdleDelayMs = 6000;
@@ -144,8 +150,22 @@ struct Scanner {
 };
 
 Step readStep(uint16_t index) {
+  static_assert(sizeof(Step) == 12, "Packed steps require twelve byte-sized fields");
+  const uint8_t *data = kStepData + pgm_read_word(&kStepOffsets[index / kStepBlockSize]);
   Step result;
-  memcpy_P(&result, &kSteps[index], sizeof(result));
+  memcpy_P(&result, data, sizeof(result));
+  data += sizeof(result);
+  uint8_t *fields = reinterpret_cast<uint8_t *>(&result);
+  for (uint8_t remaining = index % kStepBlockSize; remaining != 0; --remaining) {
+    const uint16_t record = pgm_read_word(data);
+    data += 2;
+    result.ticks = record >> 11;
+    if (result.ticks == 0) result.ticks = pgm_read_byte(data++);
+    uint16_t mask = record & 0x07FF;
+    for (uint8_t field = 1; mask != 0; ++field, mask >>= 1) {
+      if (mask & 1) fields[field] = pgm_read_byte(data++);
+    }
+  }
   return result;
 }
 
@@ -173,7 +193,8 @@ void paintRange(uint16_t left, uint16_t first, uint16_t end, uint8_t color) {
 }
 
 void paintPart(Scanner before, Scanner after, bool recolor) {
-  const uint16_t left = before.pending ? min(before.x, after.x) : after.x;
+  const uint16_t left = before.pending && after.pending ? min(before.x, after.x)
+                                                        : before.pending ? before.x : after.x;
   const uint8_t top = min(before.top, after.top);
   const uint8_t bottom = max(before.bottom, after.bottom);
   for (uint8_t y = top; y < bottom;) {
@@ -242,6 +263,75 @@ void drawBlush(uint8_t shade) {
       lcd.writePixels(pixels, kBlushWidth);
     }
   }
+}
+
+uint16_t blendLogoColor(uint16_t base, uint16_t ink, uint8_t opacity) {
+  const uint8_t remaining = 255 - opacity;
+  const uint16_t r = ((base >> 11) * remaining + (ink >> 11) * opacity + 127) / 255;
+  const uint16_t g = (((base >> 5) & 63) * remaining + ((ink >> 5) & 63) * opacity + 127) / 255;
+  const uint16_t b = ((base & 31) * remaining + (ink & 31) * opacity + 127) / 255;
+  return (r << 11) | (g << 5) | b;
+}
+
+void drawOpenAILogo(uint8_t opacity) {
+  static_assert(kOpenAILogoMaxSpan <= kLineWidth, "Logo span must fit the pixel buffer");
+  const uint16_t base = palette[0];
+  const uint16_t shades[] = {base, blendLogoColor(base, 0x5AAA, opacity),
+                            blendLogoColor(base, 0xAD55, opacity),
+                            blendLogoColor(base, 0xFFFF, opacity)};
+  const uint8_t *source = kOpenAILogoRuns;
+  for (uint8_t row = 0; row < kOpenAILogoSize; ++row) {
+    const uint8_t spans = pgm_read_byte(source++);
+    for (uint8_t span = 0; span < spans; ++span) {
+      const uint8_t x = pgm_read_byte(source++);
+      const uint8_t width = pgm_read_byte(source++);
+      for (uint8_t col = 0; col < width;) {
+        const uint8_t run = pgm_read_byte(source++);
+        const uint8_t end = col + (run >> 2) + 1;
+        const uint16_t color = shades[run & 3];
+        while (col < end) pixels[col++] = color;
+      }
+      lcd.setRowSpan(kOpenAILogoX + x, kOpenAILogoY + row, width, span == 0, 1);
+      lcd.writePixels(pixels, width);
+    }
+  }
+}
+
+void fadeCodexCompletion() {
+  const uint32_t pausedUs = micros();
+  const uint32_t pausedMs = millis();
+  lcd.startWrite();
+  for (uint8_t part = 0; part < 3; ++part) {
+    paintPart(Scanner(previous.parts[part], part < 2), Scanner(), false);
+  }
+  if (visibleBlush) drawBlush(0);
+  lcd.endWrite();
+
+  // Repaint only the logo and keep frame deadlines independent of LCD transfer time.
+  const uint32_t fadeStartedAt = millis();
+  constexpr uint8_t framesPerCycle = sizeof(kOpenAIFadeOpacity);
+  constexpr uint8_t frames = framesPerCycle * kOpenAIFadeCount;
+  for (uint8_t frame = 0; frame <= frames; ++frame) {
+    const uint16_t due = frame * kOpenAIFadeCycleMs / framesPerCycle;
+    const uint32_t elapsed = millis() - fadeStartedAt;
+    if (elapsed < due) delay(due - elapsed);
+    if (frame == frames) break;
+    const uint8_t opacity = pgm_read_byte(&kOpenAIFadeOpacity[frame % framesPerCycle]);
+    if (opacity && elapsed >= (frame + 1) * kOpenAIFadeCycleMs / framesPerCycle) continue;
+    lcd.startWrite();
+    drawOpenAILogo(opacity);
+    lcd.endWrite();
+  }
+
+  lcd.startWrite();
+  for (uint8_t part = 0; part < 3; ++part) {
+    paintPart(Scanner(), Scanner(previous.parts[part], part < 2), false);
+  }
+  if (visibleBlush) drawBlush(visibleBlush);
+  lcd.endWrite();
+
+  if (playing) nextStepAt += micros() - pausedUs;
+  else idleStartedAt += millis() - pausedMs;
 }
 
 void drawStep(const Step &current) {
@@ -414,11 +504,17 @@ void cancelPreview() {
 }
 
 void playPreview(uint8_t id, bool alert) {
-  previewClip = id;
-  startClip(clipIndexForPreview(id));
   Serial.print(F("Playing "));
   Serial.println(id);
-  if (alert) playCompletionSound();
+  if (alert) {
+    playCompletionSound();
+    if (!colorTestActive) fadeCodexCompletion();
+    Serial.print(F("Played "));
+    Serial.println(id);
+  } else {
+    previewClip = id;
+    startClip(clipIndexForPreview(id));
+  }
 }
 
 void requestPreview(uint8_t id, bool alert) {
@@ -616,6 +712,7 @@ void finishPlayback() {
       const bool alert = queuedAlert;
       queuedPreview = 0;
       queuedAlert = false;
+      idleStartedAt = millis();
       playPreview(id, alert);
       return;
     }
