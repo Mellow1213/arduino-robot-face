@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1056" viewBox="0 0 1440 1056" role="img" aria-labelledby="title description">
+  <title id="title">게임 UNO의 IR 수신기와 I²C LCD 단자 연결</title>
+  <desc id="description">IR 수신기 OUT 또는 S는 D8, 1602 I²C 백팩 SDA는 A4, SCL은 A5에 연결합니다. 게임 UNO 5V는 별도의 +5V 전원 레일로, GND는 접지 레일로 보냅니다. 수신기와 LCD의 VCC와 GND를 해당 레일에 각각 연결합니다. 모듈 단자는 실제 기판 표기를 따릅니다.</desc>
+  <style>
+    text { font-family: 'Malgun Gothic', 'Noto Sans KR', 'Segoe UI', sans-serif; fill: #162c3d; }
+    .title { font-size: 49px; font-weight: 700; }
+    .section { font-size: 31px; font-weight: 700; }
+    .term { font-size: 25px; font-weight: 700; }
+    .note { font-size: 22px; fill: #456274; }
+    .center { text-anchor: middle; }
+    .panel { fill: #f9fcfc; stroke: #b9d0d2; stroke-width: 2; }
+    .trace { fill: none; stroke: var(--wire); stroke-width: 6; stroke-linecap: round; }
+    .tap { fill: var(--wire); stroke: #fff; stroke-width: 2.5; }
+    .signal { --wire: #ad650d; }
+    .supply { --wire: #ba3a49; }
+    .ground { --wire: #293d54; }
+    .sda { --wire: #16816b; }
+    .scl { --wire: #6a51b0; }
+    .signal-text { fill: #8e520c; }
+    .supply-text { fill: #a1273a; }
+    .ground-text { fill: #293d54; }
+    .sda-text { fill: #086953; }
+    .scl-text { fill: #5c459d; }
+  </style>
+  <rect width="1440" height="1056" fill="#e8f2f3"/>
+  <text class="title" x="48" y="77">게임 UNO · 모듈 단자 연결</text>
+  <text class="note" x="51" y="119">모듈의 다리 순서는 기판에 인쇄된 단자 이름으로 확인하세요.</text>
+
+  <rect class="panel" x="48" y="153" width="654" height="357" rx="19"/>
+  <rect class="panel" x="738" y="153" width="654" height="357" rx="19"/>
+  <text class="section" x="80" y="205">3핀 IR 수신기</text>
+  <text class="note" x="80" y="239">5V 연결을 지원하는 수신 모듈 기준</text>
+  <text class="section" x="770" y="205">1602 LCD 뒤쪽의 4핀 I²C 보드</text>
+  <text class="note" x="770" y="239">게임 스케치의 I²C 주소는 0x27</text>
+    <text class="term" x="80" y="292">OUT / S</text>
+    <path class="trace signal" d="M230 284H430"/>
+    <circle class="tap signal" cx="230" cy="284" r="7"/>
+    <circle class="tap signal" cx="430" cy="284" r="7"/>
+    <text class="term signal-text" x="456" y="292">UNO D8</text>
+    <text class="term" x="80" y="365">VCC / +</text>
+    <path class="trace supply" d="M230 357H430"/>
+    <circle class="tap supply" cx="230" cy="357" r="7"/>
+    <circle class="tap supply" cx="430" cy="357" r="7"/>
+    <text class="term supply-text" x="456" y="365">+5V 레일</text>
+    <text class="term" x="80" y="438">GND / −</text>
+    <path class="trace ground" d="M230 430H430"/>
+    <circle class="tap ground" cx="230" cy="430" r="7"/>
+    <circle class="tap ground" cx="430" cy="430" r="7"/>
+    <text class="term ground-text" x="456" y="438">GND 레일</text>
+    <text class="term" x="770" y="282">SDA</text>
+    <path class="trace sda" d="M920 274H1120"/>
+    <circle class="tap sda" cx="920" cy="274" r="7"/>
+    <circle class="tap sda" cx="1120" cy="274" r="7"/>
+    <text class="term sda-text" x="1146" y="282">UNO A4</text>
+    <text class="term" x="770" y="336">SCL</text>
+    <path class="trace scl" d="M920 328H1120"/>
+    <circle class="tap scl" cx="920" cy="328" r="7"/>
+    <circle class="tap scl" cx="1120" cy="328" r="7"/>
+    <text class="term scl-text" x="1146" y="336">UNO A5</text>
+    <text class="term" x="770" y="390">VCC</text>
+    <path class="trace supply" d="M920 382H1120"/>
+    <circle class="tap supply" cx="920" cy="382" r="7"/>
+    <circle class="tap supply" cx="1120" cy="382" r="7"/>
+    <text class="term supply-text" x="1146" y="390">+5V 레일</text>
+    <text class="term" x="770" y="444">GND</text>
+    <path class="trace ground" d="M920 436H1120"/>
+    <circle class="tap ground" cx="920" cy="436" r="7"/>
+    <circle class="tap ground" cx="1120" cy="436" r="7"/>
+    <text class="term ground-text" x="1146" y="444">GND 레일</text>
+
+  <rect class="panel" x="48" y="542" width="1344" height="405" rx="19"/>
+  <text class="section" x="80" y="597">브레드보드에서 5V와 GND 분기</text>
+  <text class="note" x="80" y="635">빨간색과 파란색 레일에서 각각 이어진 구간의 빈 구멍 세 개를 사용하세요.</text>
+
+  <rect x="75" y="716" width="1289" height="58" rx="12" fill="#fbe8eb"/>
+  <rect x="75" y="801" width="1289" height="58" rx="12" fill="#e7eff6"/>
+  <text class="term supply-text" x="97" y="754">+5V 레일</text>
+  <text class="term ground-text" x="97" y="839">GND 레일</text>
+  <path class="trace supply" d="M290 745H1324"/>
+  <path class="trace ground" d="M290 830H1324"/>
+    <text class="term center" x="430" y="688">게임 UNO 5V</text>
+    <path class="trace supply" d="M430 703V745"/>
+    <circle class="tap supply" cx="430" cy="745" r="9"/>
+    <path class="trace ground" d="M430 830V875"/>
+    <circle class="tap ground" cx="430" cy="830" r="9"/>
+    <text class="term center" x="430" y="909">게임 UNO GND</text>
+    <text class="term center" x="750" y="688">IR 수신기 VCC</text>
+    <path class="trace supply" d="M750 703V745"/>
+    <circle class="tap supply" cx="750" cy="745" r="9"/>
+    <path class="trace ground" d="M750 830V875"/>
+    <circle class="tap ground" cx="750" cy="830" r="9"/>
+    <text class="term center" x="750" y="909">IR 수신기 GND</text>
+    <text class="term center" x="1070" y="688">LCD VCC</text>
+    <path class="trace supply" d="M1070 703V745"/>
+    <circle class="tap supply" cx="1070" cy="745" r="9"/>
+    <path class="trace ground" d="M1070 830V875"/>
+    <circle class="tap ground" cx="1070" cy="830" r="9"/>
+    <text class="term center" x="1070" y="909">LCD GND</text>
+
+  <text class="note" x="51" y="994">배선 전 USB를 빼세요. 여기의 두 레일에는 게임 UNO의 전원만 사용합니다.</text>
+  <text class="note" x="51" y="1028">얼굴 UNO의 THL-CD11에 연결된 3.3V 풀업 레일은 따로 사용하세요.</text>
+</svg>

@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2200" height="1548" viewBox="0 0 2200 1548" role="img" aria-labelledby="title desc">
+  <title id="title">UNO R3 한 대로 연결하는 전체 배선도</title>
+  <desc id="desc">THL-CD11 얼굴 화면은 D2 CS, D3 RESET, D6 DC, D5 SDI, D4 SCK에 연결하고 각각 3.3V 풀업을 둡니다. IR 수신기는 D8, 1602 I²C LCD는 A4 SDA 및 A5 SCL, 왼쪽 버튼은 D7과 GND, 오른쪽은 D10과 GND 사이에 연결합니다. 같은 UNO의 5V와 접지를 분기합니다.</desc>
+  <style>
+    text { font-family:'Malgun Gothic','Noto Sans KR','Segoe UI',sans-serif; fill:#172e42; }
+    .headline { font-size:58px; font-weight:700; letter-spacing:-1px; }
+    .subtitle { font-size:28px; fill:#3c566b; }
+    .section { font-size:32px; font-weight:700; }
+    .pin { font-size:30px; font-weight:700; }
+    .light { fill:#fff; }
+    .sub-light { font-size:21px; fill:#d4eeeb; }
+    .terminal-label { font-size:25px; font-weight:700; }
+    .secondary { font-size:24px; fill:#3a546b; }
+    .fine { font-size:21px; fill:#425d6d; }
+    .sheet-row { font-size:23px; }
+    .sheet-head { font-size:21px; font-weight:700; fill:#3a546b; }
+    .center { text-anchor:middle; }
+    .end { text-anchor:end; }
+    .panel { fill:#f7fbfb; stroke:#b5cbd0; stroke-width:2; }
+    .signal { fill:none; stroke-width:7; stroke-linecap:round; stroke-linejoin:round; }
+    .branch { fill:none; stroke:#a27b29; stroke-width:4; stroke-linecap:round; stroke-linejoin:round; }
+    .ground { fill:none; stroke:#34485c; stroke-width:7; stroke-linecap:round; }
+    .terminal { stroke:#fff; stroke-width:3; }
+    .voltage { font-size:22px; font-weight:700; fill:#6c4b13; }
+    .res { font-size:21px; font-weight:700; fill:#7b5916; }
+    .power-label { font-size:25px; font-weight:700; }
+  </style>
+  <rect width="2200" height="1548" fill="#e9f2f3"/>
+  <text class="headline" x="48" y="77">UNO R3 한 대 · 전체 배선도</text>
+  <text class="subtitle" x="50" y="122">캐릭터 화면 THL-CD11 · 1602 I²C LCD · IR 수신기 · 좌우 버튼</text>
+
+  <rect class="panel" x="45" y="157" width="2110" height="796" rx="23"/>
+  <rect x="74" y="199" width="321" height="722" rx="19" fill="#963449" stroke="#783042" stroke-width="3"/>
+  <text class="section light" x="101" y="244">THL-CD11</text>
+  <text class="sub-light" x="103" y="268">캐릭터 화면 · ILI9341</text>
+  <path d="M105 319H327 M105 423H327 M105 527H327 M105 631H327 M105 735H327" stroke="#b76d7b" stroke-width="1.5"/>
+
+  <path d="M905 196H1259L1303 240V879L1262 921H905L879 895V222Z" fill="#146c71" stroke="#105257" stroke-width="4"/>
+  <circle cx="907" cy="222" r="6" fill="#95cacc"/>
+  <circle cx="1267" cy="893" r="6" fill="#95cacc"/>
+  <text class="section light center" x="1090" y="249">Arduino UNO R3</text>
+  <rect x="986" y="346" width="207" height="57" rx="8" fill="#213e49"/>
+  <text class="terminal-label light center" x="1090" y="384">ATmega328P</text>
+  <text class="sub-light center" x="1090" y="433">단자 이름 기준</text>
+  <path d="M1000 775H1180" stroke="#80b1b2" stroke-width="2"/>
+  <text class="sub-light center" x="1090" y="812">하단 전원 분기 참조</text>
+  <rect x="1037" y="855" width="106" height="55" rx="7" fill="#bccbd0" stroke="#527483" stroke-width="3"/>
+  <text class="terminal-label center" x="1090" y="891">USB</text>
+
+  <rect x="1724" y="199" width="397" height="172" rx="16" fill="#fcf4e7" stroke="#d5bc91" stroke-width="2"/>
+  <text class="section" x="1750" y="249">3핀 IR 수신기</text>
+  <path d="M2056 297v-25a17 17 0 0 1 34 0v25Z" fill="#34464b"/>
+  <circle cx="2073" cy="278" r="7" fill="#607780"/>
+  <text class="fine" x="1752" y="326">VCC / + → 5V</text>
+  <text class="fine" x="1752" y="352">GND / − → 공통 GND</text>
+
+  <rect x="1724" y="400" width="397" height="232" rx="16" fill="#e6f2e9" stroke="#a1bfa5" stroke-width="2"/>
+  <text class="section" x="1750" y="451">1602 I²C LCD</text>
+  <rect x="1921" y="472" width="170" height="64" rx="6" fill="#b8d5a4" stroke="#82a079" stroke-width="2"/>
+  <text x="1933" y="500" style="font:19px Consolas,monospace;fill:#274527">Tap 0-9</text>
+  <text x="1933" y="522" style="font:19px Consolas,monospace;fill:#274527">or 100+</text>
+  <text class="fine" x="1752" y="605">VCC → 5V · GND → 공통 GND</text>
+
+  <rect x="1375" y="658" width="746" height="263" rx="17" fill="#eef4f8" stroke="#b8ccd8" stroke-width="2"/>
+  <path class="ground" d="M1960 739V836h55"/>
+  <text class="terminal-label" x="1984" y="812">GND</text>
+  <text class="fine" x="1430" y="895">누를 때 접점이 연결되는 버튼 · 스케치 내부 풀업 사용</text>
+
+  <g aria-label="캐릭터 화면의 신호와 풀업 저항">
+    <text class="pin light" x="104" y="297">CS</text>
+    <path class="signal" d="M395 287H879" stroke="#7350a6"/>
+    <path class="branch" d="M548 287V252H601 M601 252h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <rect x="728" y="235" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="259">3.3V</text>
+    <text class="res center" x="644" y="235">10kΩ</text>
+    <circle class="terminal" cx="395" cy="287" r="9" fill="#7350a6"/><circle class="terminal" cx="548" cy="287" r="8" fill="#7350a6"/><circle class="terminal" cx="879" cy="287" r="9" fill="#7350a6"/>
+    <text class="pin light" x="907" y="297">D2</text>
+    <text class="pin light" x="104" y="401">RESET</text>
+    <path class="signal" d="M395 391H879" stroke="#a65824"/>
+    <path class="branch" d="M548 391V356H601 M601 356h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <rect x="728" y="339" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="363">3.3V</text>
+    <text class="res center" x="644" y="339">10kΩ</text>
+    <circle class="terminal" cx="395" cy="391" r="9" fill="#a65824"/><circle class="terminal" cx="548" cy="391" r="8" fill="#a65824"/><circle class="terminal" cx="879" cy="391" r="9" fill="#a65824"/>
+    <text class="pin light" x="907" y="401">D3</text>
+    <text class="pin light" x="104" y="505">DC / RS</text>
+    <path class="signal" d="M395 495H879" stroke="#a3417c"/>
+    <path class="branch" d="M548 495V460H601 M601 460h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <rect x="728" y="443" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="467">3.3V</text>
+    <text class="res center" x="644" y="443">10kΩ</text>
+    <circle class="terminal" cx="395" cy="495" r="9" fill="#a3417c"/><circle class="terminal" cx="548" cy="495" r="8" fill="#a3417c"/><circle class="terminal" cx="879" cy="495" r="9" fill="#a3417c"/>
+    <text class="pin light" x="907" y="505">D6</text>
+    <text class="pin light" x="104" y="609">SDI / MOSI</text>
+    <path class="signal" d="M395 599H879" stroke="#176e74"/>
+    <path class="branch" d="M548 599V564H601 M601 564h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <rect x="728" y="547" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="571">3.3V</text>
+    <text class="res center" x="644" y="547">220Ω</text>
+    <circle class="terminal" cx="395" cy="599" r="9" fill="#176e74"/><circle class="terminal" cx="548" cy="599" r="8" fill="#176e74"/><circle class="terminal" cx="879" cy="599" r="9" fill="#176e74"/>
+    <text class="pin light" x="907" y="609">D5</text>
+    <text class="pin light" x="104" y="713">SCK</text>
+    <path class="signal" d="M395 703H879" stroke="#465ca8"/>
+    <path class="branch" d="M548 703V668H601 M601 668h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <rect x="728" y="651" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="675">3.3V</text>
+    <text class="res center" x="644" y="651">220Ω</text>
+    <circle class="terminal" cx="395" cy="703" r="9" fill="#465ca8"/><circle class="terminal" cx="548" cy="703" r="8" fill="#465ca8"/><circle class="terminal" cx="879" cy="703" r="9" fill="#465ca8"/>
+    <text class="pin light" x="907" y="713">D4</text>
+    <text class="pin light" x="104" y="820">LED</text>
+    <path class="branch" d="M395 810H601 M601 810h9l7 -8 12 16 12 -16 12 16 12 -16 7 8h9 H728"/>
+    <circle class="terminal" cx="395" cy="810" r="9" fill="#a27b29"/><rect x="728" y="793" width="105" height="34" rx="17" fill="#fff4d7" stroke="#c7a25a" stroke-width="2"/><text class="voltage center" x="780.5" y="817">3.3V</text>
+    <text class="res center" x="644" y="793">220Ω</text>
+    <text class="sub-light" x="104" y="862">VCC → 5V · GND → GND</text>
+    <text class="sub-light" x="104" y="893">5V VCC 사용 시 J1 개방</text>
+  </g>
+  <g aria-label="IR, 1602 LCD와 버튼 연결">
+    <text class="pin light end" x="1272" y="297">D8</text>
+    <path class="signal" d="M1303 287H1724" stroke="#aa5c19"/>
+    <circle class="terminal" cx="1303" cy="287" r="9" fill="#aa5c19"/><circle class="terminal" cx="1724" cy="287" r="9" fill="#aa5c19"/>
+    <text class="pin" x="1750" y="297">OUT / S</text>
+    <text class="pin light end" x="1272" y="497">A4</text>
+    <path class="signal" d="M1303 487H1724" stroke="#167452"/>
+    <circle class="terminal" cx="1303" cy="487" r="9" fill="#167452"/><circle class="terminal" cx="1724" cy="487" r="9" fill="#167452"/>
+    <text class="pin" x="1750" y="497">SDA</text>
+    <text class="pin light end" x="1272" y="567">A5</text>
+    <path class="signal" d="M1303 557H1724" stroke="#6351a7"/>
+    <circle class="terminal" cx="1303" cy="557" r="9" fill="#6351a7"/><circle class="terminal" cx="1724" cy="557" r="9" fill="#6351a7"/>
+    <text class="pin" x="1750" y="567">SCL</text>
+    <text class="pin light end" x="1272" y="749">D7</text>
+    <text class="terminal-label center" x="1716" y="701">왼쪽 푸시버튼</text>
+    <path class="signal" d="M1303 739H1665 M1665 739l80 -19" stroke="#266d99"/>
+    <path class="ground" d="M1765 739H1960"/>
+    <circle class="terminal" cx="1303" cy="739" r="9" fill="#266d99"/><circle class="terminal" cx="1665" cy="739" r="8" fill="#266d99"/><circle class="terminal" cx="1765" cy="739" r="8" fill="#34485c"/><circle class="terminal" cx="1960" cy="739" r="8" fill="#34485c"/>
+
+    <text class="pin light end" x="1272" y="846">D10</text>
+    <text class="terminal-label center" x="1716" y="798">오른쪽 푸시버튼</text>
+    <path class="signal" d="M1303 836H1665 M1665 836l80 -19" stroke="#98547b"/>
+    <path class="ground" d="M1765 836H1960"/>
+    <circle class="terminal" cx="1303" cy="836" r="9" fill="#98547b"/><circle class="terminal" cx="1665" cy="836" r="8" fill="#98547b"/><circle class="terminal" cx="1765" cy="836" r="8" fill="#34485c"/><circle class="terminal" cx="1960" cy="836" r="8" fill="#34485c"/>
+
+  </g>
+
+  <rect class="panel" x="45" y="979" width="1170" height="443" rx="20"/>
+  <text class="section" x="77" y="1030">400홀 브레드보드 · THL-CD11 신호선</text>
+  <text class="sheet-head" x="80" y="1080">UNO → 브레드보드</text>
+  <text class="sheet-head" x="376" y="1080">3.3V 쪽 + 레일 → 저항 → A열</text>
+  <text class="sheet-head" x="786" y="1080">E열 → 화면 단자</text>
+   <rect x="67" y="1091" width="1120" height="35" rx="6" fill="#e8f3f2"/>
+   <text class="sheet-row" x="78" y="1119">D2 → B3</text>
+   <text class="sheet-row" x="375" y="1119">+3 → 10kΩ → A3</text>
+   <text class="sheet-row" x="784" y="1119">E3 → CS</text>
+   <rect x="67" y="1134" width="1120" height="35" rx="6" fill="#f6fafa"/>
+   <text class="sheet-row" x="78" y="1162">D3 → B8</text>
+   <text class="sheet-row" x="375" y="1162">+8 → 10kΩ → A8</text>
+   <text class="sheet-row" x="784" y="1162">E8 → RESET</text>
+   <rect x="67" y="1177" width="1120" height="35" rx="6" fill="#e8f3f2"/>
+   <text class="sheet-row" x="78" y="1205">D6 → B14</text>
+   <text class="sheet-row" x="375" y="1205">+14 → 10kΩ → A14</text>
+   <text class="sheet-row" x="784" y="1205">E14 → DC / RS</text>
+   <rect x="67" y="1220" width="1120" height="35" rx="6" fill="#f6fafa"/>
+   <text class="sheet-row" x="78" y="1248">D5 → B20</text>
+   <text class="sheet-row" x="375" y="1248">+20 → 220Ω → A20</text>
+   <text class="sheet-row" x="784" y="1248">E20 → SDI / MOSI</text>
+   <rect x="67" y="1263" width="1120" height="35" rx="6" fill="#e8f3f2"/>
+   <text class="sheet-row" x="78" y="1291">D4 → B26</text>
+   <text class="sheet-row" x="375" y="1291">+26 → 220Ω → A26</text>
+   <text class="sheet-row" x="784" y="1291">E26 → SCK</text>
+   <rect x="67" y="1306" width="1120" height="35" rx="6" fill="#f6fafa"/>
+   <text class="sheet-row" x="78" y="1334">LED 전원</text>
+   <text class="sheet-row" x="375" y="1334">+30 → 220Ω → A30</text>
+   <text class="sheet-row" x="784" y="1334">E30 → LED</text>
+  <text class="fine" x="78" y="1385">같은 번호의 A~E 구멍은 한 줄로 연결돼요. SDO·터치·SD 단자는 비워 둡니다.</text>
+
+  <rect class="panel" x="1240" y="979" width="915" height="443" rx="20"/>
+  <text class="section" x="1274" y="1030">같은 UNO의 전원 분기</text>
+  <rect x="1268" y="1060" width="857" height="77" rx="11" fill="#f9eed3"/>
+  <text class="power-label" x="1287" y="1105" style="fill:#775514">UNO 3.3V</text>
+  <text class="secondary" x="1487" y="1105">THL-CD11 신호 풀업 5개와 LED 저항</text>
+
+  <rect x="1268" y="1150" width="857" height="77" rx="11" fill="#fae8ea"/>
+  <text class="power-label" x="1287" y="1195" style="fill:#962c42">UNO 5V</text>
+  <text class="secondary" x="1487" y="1195">THL-CD11 VCC · 1602 VCC · IR VCC</text>
+
+  <rect x="1268" y="1240" width="857" height="77" rx="11" fill="#e6eef5"/>
+  <text class="power-label" x="1287" y="1285" style="fill:#34485c">UNO GND</text>
+  <text class="secondary" x="1487" y="1285">화면 두 개 · IR 수신기 · 버튼 두 개</text>
+
+  <text class="fine" x="1276" y="1356">3.3V와 5V는 서로 분리된 레일에 연결하세요.</text>
+  <text class="fine" x="1276" y="1387">IR VCC는 5V를 지원하는 수신 모듈 기준이에요.</text>
+
+  <text class="fine" x="49" y="1471">USB 전원을 빼고 배선하세요. 부품의 단자 위치는 기판에 인쇄된 이름으로 확인하세요.</text>
+  <text class="fine" x="49" y="1508">현재 통합 스케치에서 D9와 A0는 기존 피에조·볼륨 회로에 사용합니다.</text>
+</svg>
