@@ -1,5 +1,7 @@
 #include <Arduino.h>
+#include <avr/interrupt.h>
 #include <string.h>
+#include <util/atomic.h>
 
 #include "FaceMedia.h"
 #include "OpenDrainIli9341.h"
@@ -7,10 +9,36 @@
 namespace {
 
 constexpr uint16_t kNoEdge = 65535;
-constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 16;
+// Direct preview jumps can cross the full 22-pixel range of eye positions.
+constexpr uint8_t kLineWidth = kStage * kEyeScaleTwice / 2 + 22;
 constexpr uint32_t kIdleDelayMs = 6000;
+constexpr uint8_t kPiezoPin = 9;  // Uno OC1A
+constexpr uint8_t kVolumePin = A0;
+constexpr uint8_t kCompletionClip = 1;
+constexpr uint16_t kAlertHz = 1760;
+constexpr uint16_t kAlertSampleRate = 8000;
+constexpr uint16_t kAlertSamples = kAlertSampleRate * 140UL / 1000;
+constexpr uint16_t kPhaseIncrement = (kAlertHz * 65536UL + kAlertSampleRate / 2) / kAlertSampleRate;
+constexpr uint8_t kRampSamples = 32;
+constexpr uint8_t kMinAlertAmplitude = 76;
+constexpr uint8_t kMaxAlertAmplitude = 255;
+constexpr uint16_t kBoostStart = 640;
+constexpr uint16_t kMuteThreshold = 8;
+
+const uint8_t kAlertWave[] PROGMEM = {
+  128, 152, 176, 198, 218, 234, 245, 253, 255, 253, 245, 234, 218, 198, 176, 152,
+  128, 103, 79, 57, 37, 21, 10, 2, 0, 2, 10, 21, 37, 57, 79, 103
+};
+
+volatile uint16_t alertRemaining;
+volatile uint16_t alertPhase;
+volatile uint8_t alertAmplitude;
+volatile uint8_t alertSquareMix;
 constexpr uint8_t kEventOrder[] = {0, 1, 0, 2};  // Blink, look left, blink, look right.
-constexpr uint8_t kLoginClipCount = sizeof(kClips) / sizeof(kClips[0]) - kLoginClipFirst;
+constexpr uint8_t kClipCount = sizeof(kClips) / sizeof(kClips[0]);
+constexpr uint8_t kLoginClipCount = kClipCount - kLoginClipFirst;
+constexpr uint8_t kFirstLoginMotionId = 4;
+constexpr uint8_t kFirstTransitionId = kFirstLoginMotionId + kLoginClipCount;
 
 uint8_t scaledEdge(uint8_t edge, bool enlarged) {
   return enlarged ? edge * kEyeScaleTwice / 2 : edge;
@@ -26,13 +54,20 @@ uint8_t nextEvent;
 uint32_t idleStartedAt;
 uint32_t nextStepAt;
 bool playing;
-enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoggedOut, LoggedIn, LogoutQueued, LoggingOut };
+enum class FaceState : uint8_t {
+  Sleeping, PasswordEntry, LoginFailed, LoggedOut, LoggedIn, LogoutQueued, LoggingOut
+};
+enum class LoginResult : uint8_t { None, Success, Failure };
 FaceState faceState = FaceState::Sleeping;
-enum class PendingEvent : uint8_t { None, Typing, Login, Failure };
-PendingEvent pendingEvent = PendingEvent::None;
+bool modeTransition;
+LoginResult pendingResult;
+bool typingAfterLogout;
 bool blushEnabled = true;
 uint8_t visibleBlush;
-char modeCommand[sizeof("blush off")];
+uint8_t previewClip;
+uint8_t queuedPreview;
+bool queuedAlert;
+char serialCommand[sizeof("login success")];
 uint8_t commandSize;
 bool discardCommand;
 bool colorTestActive;
@@ -281,12 +316,150 @@ void startClip(uint8_t index) {
   playing = true;
 }
 
+void drawIdleFace() {
+  uint16_t step = 0;
+  if (faceState == FaceState::Sleeping) step = readClip(kWakeGreetingClip).first;
+  else if (faceState == FaceState::LoggedIn) step = readClip(kLoginClipFirst).first;
+  drawStep(readStep(step));
+}
+
+void setupAlertAudio() {
+  pinMode(kPiezoPin, OUTPUT);
+  digitalWrite(kPiezoPin, LOW);
+  pinMode(kVolumePin, INPUT);
+
+  // Timer1 produces a 62.5 kHz PWM carrier on D9.
+  TCCR1B = 0;
+  TCCR1A = _BV(WGM10);
+  OCR1A = 0;
+  TCCR1B = _BV(WGM12) | _BV(CS10);
+
+  // Timer2 updates the PWM duty at the audio sample rate.
+  TCCR2B = 0;
+  TCCR2A = _BV(WGM21);
+  OCR2A = F_CPU / 8 / kAlertSampleRate - 1;
+  TCCR2B = _BV(CS21);
+}
+
+void renderAlertSample() {
+  const uint16_t remaining = alertRemaining;
+  const uint16_t elapsed = kAlertSamples - remaining;
+  const uint16_t ramp = min(min(elapsed, remaining - 1U), static_cast<uint16_t>(kRampSamples));
+  const uint8_t level = (static_cast<uint16_t>(alertAmplitude) * ramp) / kRampSamples;
+  const uint8_t sine = pgm_read_byte(kAlertWave + (alertPhase >> 11));
+  const uint8_t square = (alertPhase & 0x8000U) == 0 ? 255 : 0;
+  const uint8_t mix = alertSquareMix;
+  const uint16_t mixed = static_cast<uint16_t>(sine) * (255 - mix) +
+      static_cast<uint16_t>(square) * mix;
+  const uint8_t wave = (mixed + 127) / 255;
+  OCR1A = (static_cast<uint16_t>(level) * wave) >> 8;
+  alertPhase += kPhaseIncrement;
+
+  if (--alertRemaining == 0) {
+    TIMSK2 &= ~_BV(OCIE2A);
+    TCCR1A &= ~_BV(COM1A1);
+  }
+}
+
+void playCompletionSound() {
+  uint16_t total = 0;
+  for (uint8_t i = 0; i < 4; ++i) total += analogRead(kVolumePin);
+  const uint16_t knob = (total + 2) / 4;
+  // Keep mute at the end stop, then start at a usable low amplitude.
+  const uint8_t amplitude = knob <= kMuteThreshold ? 0 :
+      map(knob, kMuteThreshold + 1, 1023, kMinAlertAmplitude, kMaxAlertAmplitude);
+  // Blend toward a square wave near the top of the dial to raise the fundamental.
+  const uint8_t squareMix = knob > kBoostStart ? map(knob, kBoostStart, 1023, 0, 255) : 0;
+
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    TIMSK2 &= ~_BV(OCIE2A);
+    TCCR1A &= ~_BV(COM1A1);
+    OCR1A = 0;
+    alertPhase = 0;
+    alertAmplitude = amplitude;
+    alertSquareMix = squareMix;
+    alertRemaining = amplitude == 0 ? 0 : kAlertSamples;
+    if (alertRemaining != 0) {
+      TCCR1A |= _BV(COM1A1);
+      TCNT2 = 0;
+      TIFR2 = _BV(OCF2A);
+      TIMSK2 |= _BV(OCIE2A);
+    }
+  }
+
+  const uint8_t percent = (static_cast<uint16_t>(amplitude) * 100 + kMaxAlertAmplitude / 2) /
+      kMaxAlertAmplitude;
+  Serial.print(F("Alert D9 "));
+  Serial.print(percent);
+  Serial.print(F("% A0="));
+  Serial.println(knob);
+}
+
+uint8_t clipIndexForPreview(uint8_t id) {
+  // Preserve the playback IDs used by existing saved animation names.
+  if (id < kFirstLoginMotionId) return id - 1;
+  if (id < kFirstTransitionId) return kLoginClipFirst + id - kFirstLoginMotionId;
+  return kLoginGreetingClip + id - kFirstTransitionId;
+}
+
+void cancelPreview() {
+  const uint8_t cancelled = previewClip != 0 ? previewClip : queuedPreview;
+  if (cancelled != 0) {
+    Serial.print(F("Cancelled "));
+    Serial.println(cancelled);
+  }
+  previewClip = 0;
+  queuedPreview = 0;
+  queuedAlert = false;
+}
+
+void playPreview(uint8_t id, bool alert) {
+  previewClip = id;
+  startClip(clipIndexForPreview(id));
+  Serial.print(F("Playing "));
+  Serial.println(id);
+  if (alert) playCompletionSound();
+}
+
+void requestPreview(uint8_t id, bool alert) {
+  cancelPreview();
+  if (modeTransition) {
+    queuedPreview = id;
+    queuedAlert = alert;
+    Serial.print(F("Queued "));
+    Serial.println(id);
+  } else {
+    playPreview(id, alert);
+  }
+}
+
+void startLoginGreeting() {
+  const bool waking = faceState == FaceState::Sleeping;
+  faceState = FaceState::LoggedIn;
+  randomSeed(micros());
+  modeTransition = true;
+  startClip(waking ? kWakeGreetingClip : kLoginGreetingClip);
+  Serial.println(F("Login_Idle"));
+}
+
+void startLoginResult(LoginResult result) {
+  if (result == LoginResult::Success) {
+    startLoginGreeting();
+  } else {
+    faceState = FaceState::LoginFailed;
+    modeTransition = true;
+    startClip(kLoginFailureClip);
+    Serial.println(F("Login_Failed"));
+  }
+}
+
 bool isSigningOut() {
   return faceState == FaceState::LogoutQueued || faceState == FaceState::LoggingOut;
 }
 
 void startLogoutFarewell() {
   faceState = FaceState::LoggingOut;
+  modeTransition = true;
   startClip(kLogoutFarewellClip);
   Serial.println(F("Logout_Farewell"));
 }
@@ -294,96 +467,171 @@ void startLogoutFarewell() {
 void enterLoggedOut() {
   faceState = FaceState::LoggedOut;
   playing = false;
+  modeTransition = false;
   nextEvent = 0;
-  drawStep(readStep(0));
+  drawIdleFace();
   idleStartedAt = millis();
   Serial.println(F("Logout_Idle"));
 }
 
-void setLoginState(bool login) {
-  if (login) {
-    if (faceState == FaceState::LoggedIn) return;
-    if (isSigningOut() || (faceState == FaceState::PasswordEntry && playing)) {
-      pendingEvent = PendingEvent::Login;
-      return;
+void logout() {
+  if (faceState == FaceState::LoggedOut || isSigningOut()) return;
+  pendingResult = LoginResult::None;
+  if (faceState == FaceState::LoggedIn) {
+    if (playing) {
+      faceState = FaceState::LogoutQueued;
+      modeTransition = true;
+    } else {
+      startLogoutFarewell();
     }
-    const bool waking = faceState == FaceState::Sleeping;
-    faceState = FaceState::LoggedIn;
-    randomSeed(micros());
-    startClip(waking ? kWakeGreetingClip : kLoginGreetingClip);
-    Serial.println(F("Login_Idle"));
-  } else if (faceState == FaceState::LoggedIn) {
-    if (playing) faceState = FaceState::LogoutQueued;
-    else startLogoutFarewell();
-  } else if (faceState == FaceState::PasswordEntry) {
-    pendingEvent = PendingEvent::None;
-    enterLoggedOut();
-  }
-}
-
-void showLoginFailure() {
-  if (isSigningOut() && pendingEvent == PendingEvent::Typing) {
-    pendingEvent = PendingEvent::Failure;
     return;
   }
-  if (faceState != FaceState::PasswordEntry) return;
-  if (playing) {
-    pendingEvent = PendingEvent::Failure;
-    return;
-  }
-  startClip(kLoginFailureClip);
-  Serial.println(F("Login_Failed"));
+  cancelPreview();
+  enterLoggedOut();
 }
 
 void beginPasswordEntry() {
   if (isSigningOut()) {
-    if (pendingEvent == PendingEvent::None) pendingEvent = PendingEvent::Typing;
+    if (pendingResult == LoginResult::None) typingAfterLogout = true;
     return;
   }
   if (faceState == FaceState::LoggedIn || faceState == FaceState::PasswordEntry) return;
+  pendingResult = LoginResult::None;
+  cancelPreview();
   const bool waking = faceState == FaceState::Sleeping;
   faceState = FaceState::PasswordEntry;
+  modeTransition = waking;
   if (waking) {
     startClip(kPasswordWakeClip);
   } else {
     playing = false;
-    drawStep(readStep(0));
+    drawIdleFace();
   }
   Serial.println(F("PasswordEntry"));
 }
 
-void readModeCommand() {
+void requestLoginResult(LoginResult result) {
+  if (isSigningOut()) {
+    if (result == LoginResult::Success) {
+      typingAfterLogout = false;
+      pendingResult = result;
+    } else if (typingAfterLogout && pendingResult == LoginResult::None) {
+      pendingResult = result;
+    }
+    return;
+  }
+  if (faceState == FaceState::LoggedIn) return;
+  if (result == LoginResult::Failure && faceState == FaceState::Sleeping) {
+    beginPasswordEntry();
+  }
+  if (modeTransition) {
+    pendingResult = result;
+    return;
+  }
+  cancelPreview();
+  startLoginResult(result);
+}
+
+void handleSerialCommand(const char *command) {
+  if (strcmp(command, "login") == 0 || strcmp(command, "login success") == 0) {
+    requestLoginResult(LoginResult::Success);
+  } else if (strcmp(command, "login fail") == 0 || strcmp(command, "fail") == 0) {
+    requestLoginResult(LoginResult::Failure);
+  } else if (strcmp(command, "logout") == 0) {
+    logout();
+  } else if (strcmp(command, "typing") == 0) {
+    beginPasswordEntry();
+  } else if (strcmp(command, "blush on") == 0) {
+    setBlushEnabled(true);
+  } else if (strcmp(command, "blush off") == 0) {
+    setBlushEnabled(false);
+  } else if (strcmp(command, "colors") == 0) {
+    showColorTest();
+  } else if (strcmp(command, "face") == 0 && colorTestActive) {
+    colorTestActive = false;
+    drawFace();
+  } else if (strcmp(command, "clips") == 0) {
+    Serial.print(F("Clips "));
+    Serial.println(kClipCount);
+    Serial.println(F("LoginResults"));
+  } else if (strcmp(command, "done") == 0) {
+    requestPreview(kCompletionClip, true);
+  } else if (strncmp(command, "play ", 5) == 0) {
+    char *end;
+    const unsigned long requested = strtoul(command + 5, &end, 10);
+    if (*end != '\0' || requested == 0 || requested > kClipCount) {
+      Serial.println(F("Error invalid clip"));
+      return;
+    }
+    requestPreview(requested, false);
+  }
+}
+
+void readSerialCommands() {
   while (Serial.available()) {
     const char next = Serial.read();
     if (next == '\n' || next == '\r') {
       if (!discardCommand && commandSize) {
-        modeCommand[commandSize] = '\0';
-        if (strcmp(modeCommand, "login") == 0) setLoginState(true);
-        else if (strcmp(modeCommand, "logout") == 0) setLoginState(false);
-        else if (strcmp(modeCommand, "typing") == 0) beginPasswordEntry();
-        else if (strcmp(modeCommand, "fail") == 0) showLoginFailure();
-        else if (strcmp(modeCommand, "blush on") == 0) setBlushEnabled(true);
-        else if (strcmp(modeCommand, "blush off") == 0) setBlushEnabled(false);
-        else if (strcmp(modeCommand, "colors") == 0) showColorTest();
-        else if (strcmp(modeCommand, "face") == 0 && colorTestActive) {
-          colorTestActive = false;
-          drawFace();
-        }
+        serialCommand[commandSize] = '\0';
+        handleSerialCommand(serialCommand);
       }
       commandSize = 0;
       discardCommand = false;
-    } else if (commandSize < sizeof(modeCommand) - 1) {
-      modeCommand[commandSize++] = next;
+    } else if (commandSize < sizeof(serialCommand) - 1) {
+      serialCommand[commandSize++] = next;
     } else {
       discardCommand = true;
     }
   }
 }
 
+void finishPlayback() {
+  playing = false;
+  if (previewClip != 0) {
+    if (faceState != FaceState::LogoutQueued) drawIdleFace();
+    Serial.print(F("Played "));
+    Serial.println(previewClip);
+    previewClip = 0;
+  }
+  if (faceState == FaceState::LogoutQueued) {
+    startLogoutFarewell();
+    return;
+  }
+  if (modeTransition) {
+    modeTransition = false;
+    const LoginResult result = pendingResult;
+    pendingResult = LoginResult::None;
+    if (faceState == FaceState::LoggingOut) {
+      enterLoggedOut();
+      if (typingAfterLogout) beginPasswordEntry();
+      typingAfterLogout = false;
+    }
+    if (result != LoginResult::None) {
+      startLoginResult(result);
+      return;
+    }
+    drawIdleFace();
+    if (queuedPreview != 0) {
+      const uint8_t id = queuedPreview;
+      const bool alert = queuedAlert;
+      queuedPreview = 0;
+      queuedAlert = false;
+      playPreview(id, alert);
+      return;
+    }
+  }
+  idleStartedAt = millis();
+}
+
 }  // namespace
+
+ISR(TIMER2_COMPA_vect) {
+  renderAlertSample();
+}
 
 void setup() {
   Serial.begin(115200);
+  setupAlertAudio();
   memcpy_P(palette, kPalette, sizeof(palette));
   previous = readStep(readClip(kWakeGreetingClip).first);
   lcd.begin();
@@ -394,9 +642,9 @@ void setup() {
 }
 
 void loop() {
-  readModeCommand();
+  readSerialCommands();
   if (!playing) {
-    if (faceState == FaceState::Sleeping || faceState == FaceState::PasswordEntry) return;
+    if (faceState != FaceState::LoggedOut && faceState != FaceState::LoggedIn) return;
     if (millis() - idleStartedAt < kIdleDelayMs) return;
     uint8_t clipIndex;
     if (faceState == FaceState::LoggedIn) {
@@ -411,28 +659,7 @@ void loop() {
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
   if (stepIndex == clipEnd) {
-    playing = false;
-    if (faceState == FaceState::LogoutQueued) {
-      startLogoutFarewell();
-      return;
-    }
-    if (faceState == FaceState::LoggingOut) enterLoggedOut();
-    const PendingEvent event = pendingEvent;
-    pendingEvent = PendingEvent::None;
-    if (event == PendingEvent::Login) {
-      setLoginState(true);
-      return;
-    }
-    if (event == PendingEvent::Typing) {
-      beginPasswordEntry();
-      return;
-    }
-    if (event == PendingEvent::Failure) {
-      if (faceState == FaceState::LoggedOut) beginPasswordEntry();
-      showLoginFailure();
-      return;
-    }
-    idleStartedAt = millis();
+    finishPlayback();
     return;
   }
 
