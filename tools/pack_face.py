@@ -147,6 +147,16 @@ LOGIN_KEYS = (
     (55, LOGIN_GREETING_SMILE, "soft"), (72, LOGIN_GREETING_SMILE, "soft"),
     (95, LOGIN_REST, "soft"), (108, LOGIN_REST, "soft"),
 )
+FAREWELL_DIP = replace(LOGIN_REST, left=Glyph(19.8, 8.7, 0, -2.1),
+                       right=Glyph(19.8, 9.2, 0, 2.1), mouth=Glyph(8.8, 1.25, -3.4),
+                       gaze=-3, rise=10, mouth_lift=-3)
+LOGOUT_FAREWELL_KEYS = (
+    (0, LOGIN_REST, "soft"), (28, LOGIN_REST, "soft"),
+    (36, replace(LOGIN_REST, rise=0, mouth=Glyph(9.5, 1.45, 2)), "out"),
+    (54, FAREWELL_DIP, "soft"), (60, replace(FAREWELL_DIP, rise=9), "out"),
+    (78, replace(FAREWELL_DIP, rise=9), "soft"),
+    (99, LOGIN_FROM_LOGOUT, "soft"), (120, LOGIN_FROM_LOGOUT, "soft"),
+)
 SLEEPING_EYE = Glyph(15, 1.0, 1.5)
 BOOT_SLEEP = replace(LOGIN_FROM_LOGOUT, left=SLEEPING_EYE, right=SLEEPING_EYE, mouth=Glyph(4.5, .9, 0))
 WAKING_EYE = Glyph(18.5, 6.0, .6)
@@ -287,14 +297,21 @@ def motion_frames(shape_steps, keys=KEYS, *, fixed_mouth=False, mouth_y=156, smo
                (mouth.mouth, 160 + mouth.gaze // 3, mouth_center)), left.blush, left.tint
 
 
-def clip_frames(clips, shape_steps, logout_count, amber):
+def clip_frames(clips, shape_steps, logout_count, amber, *, firmware=False):
     for index, keys in enumerate(clips):
         logout = index < logout_count
         waking = keys is WAKE_KEYS or keys is PASSWORD_WAKE_KEYS
         failure = keys is LOGIN_FAILURE_KEYS
+        farewell = keys is LOGOUT_FAREWELL_KEYS
         lip_stroke = LOGIN_LIP_STROKE if keys is LOGIN_KEYS or waking else 0
-        smooth_until = WAKE_SETTLED_AT if waking else keys[-1][0] if failure else 0
-        poses = motion_frames(shape_steps, keys, fixed_mouth=logout,
+        smooth_until = 0
+        if waking:
+            smooth_until = WAKE_SETTLED_AT
+        elif failure or (farewell and not firmware):
+            smooth_until = keys[-1][0]
+        # Keep the farewell contour changes within the UNO's 8-bit glyph index.
+        clip_steps = 10 if farewell and firmware else shape_steps
+        poses = motion_frames(clip_steps, keys, fixed_mouth=logout,
                               mouth_y=144 if amber and not logout else 156,
                               smooth_until=smooth_until)
         for tick, (positions, blush, tint) in enumerate(poses):
@@ -447,7 +464,7 @@ def main():
     parser.add_argument("--eye-scale", type=float, choices=(1.0, 1.5, 2.0), default=1.0)
     parser.add_argument("--theme",
                         choices=("blue", "amber", "amber-login", "amber-login-variations",
-                                 "amber-excited", "amber-curious", "amber-firmware"),
+                                 "amber-logout-farewell", "amber-excited", "amber-curious", "amber-firmware"),
                         default="blue")
     args = parser.parse_args()
     firmware = args.theme == "amber-firmware"
@@ -455,7 +472,8 @@ def main():
     has_blush = firmware or greeting_only
     logout_count = len(AMBER_CLIPS) if args.theme == "amber" or firmware else 0
     login_failure_clip = logout_count + 3
-    login_idle_first = login_failure_clip + 1 if firmware else logout_count
+    logout_farewell_clip = login_failure_clip + 1
+    login_idle_first = logout_farewell_clip + 1 if firmware else logout_count
     amber = args.theme != "blue"
     colors = AMBER_RGB if amber else RGB
     clips = AMBER_CLIPS if amber else (KEYS,)
@@ -463,12 +481,16 @@ def main():
         clips = (LOGIN_KEYS,)
     elif args.theme == "amber-login-variations":
         clips = tuple(LOGIN_IDLE_VARIANTS.values())
+    elif args.theme == "amber-logout-farewell":
+        if args.header:
+            parser.error("Omit --header to render the logout farewell preview.")
+        clips = (LOGOUT_FAREWELL_KEYS,)
     elif args.theme == "amber-excited":
         clips = (EXCITED_KEYS,)
     elif args.theme == "amber-curious":
         clips = (CURIOUS_KEYS,)
     elif firmware:
-        clips += (LOGIN_KEYS, WAKE_KEYS, PASSWORD_WAKE_KEYS, LOGIN_FAILURE_KEYS,
+        clips += (LOGIN_KEYS, WAKE_KEYS, PASSWORD_WAKE_KEYS, LOGIN_FAILURE_KEYS, LOGOUT_FAREWELL_KEYS,
                   *LOGIN_IDLE_VARIANTS.values())
     palette = palette565(colors)
     preview_palette = expand565(palette) if amber else colors.astype(np.uint8)
@@ -490,7 +512,7 @@ def main():
     pointers = {}
     preview = args.preview
     preview.mkdir(parents=True, exist_ok=True)
-    poses = clip_frames(clips, args.shape_steps, logout_count, amber)
+    poses = clip_frames(clips, args.shape_steps, logout_count, amber, firmware=firmware)
     for frame_index, (clip_tick, positions, blush, tint, lip_stroke, failure) in enumerate(poses):
         parts = []
         screen = np.zeros((240, 320), dtype=np.uint8)
@@ -585,6 +607,10 @@ def main():
                     rest = 0 if index == logout_count + 2 else clip_starts[login_idle_first]
                     assert frames[end - 1][1:] == frames[rest][1:]
                     continue
+                if firmware and index == logout_farewell_clip:
+                    assert frames[first][1:] == frames[clip_starts[login_idle_first]][1:]
+                    assert frames[end - 1][1:] == frames[0][1:]
+                    continue
                 rest = clip_starts[login_idle_first if index >= logout_count and index != login_failure_clip else 0]
                 assert frames[first][1:] == frames[end - 1][1:] == frames[rest][1:]
         lines += ["struct Clip { uint16_t first, end; };\n",
@@ -596,6 +622,7 @@ def main():
                          f"constexpr uint8_t kWakeGreetingClip = {logout_count + 1};\n"
                          f"constexpr uint8_t kPasswordWakeClip = {logout_count + 2};\n"
                          f"constexpr uint8_t kLoginFailureClip = {login_failure_clip};\n"
+                         f"constexpr uint8_t kLogoutFarewellClip = {logout_farewell_clip};\n"
                          f"constexpr uint8_t kLoginClipFirst = {login_idle_first};\n")
             lines.append(cpp_array("kFailurePalettes", "uint16_t", failure_palettes.ravel().tolist()))
     if has_blush:

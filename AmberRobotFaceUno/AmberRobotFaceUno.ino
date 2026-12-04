@@ -54,11 +54,14 @@ uint8_t nextEvent;
 uint32_t idleStartedAt;
 uint32_t nextStepAt;
 bool playing;
-enum class FaceState : uint8_t { Sleeping, PasswordEntry, LoginFailed, LoggedOut, LoggedIn };
+enum class FaceState : uint8_t {
+  Sleeping, PasswordEntry, LoginFailed, LoggedOut, LoggedIn, LogoutQueued, LoggingOut
+};
 enum class LoginResult : uint8_t { None, Success, Failure };
 FaceState faceState = FaceState::Sleeping;
 bool modeTransition;
 LoginResult pendingResult;
+bool typingAfterLogout;
 bool blushEnabled = true;
 uint8_t visibleBlush;
 uint8_t previewClip;
@@ -67,6 +70,7 @@ bool queuedAlert;
 char serialCommand[sizeof("login success")];
 uint8_t commandSize;
 bool discardCommand;
+bool colorTestActive;
 
 struct Edges {
   const uint8_t *pending = nullptr;
@@ -246,6 +250,12 @@ void drawStep(const Step &current) {
     const uint16_t *colors = current.tint ? &kFailurePalettes[(current.tint - 1) * 4] : kPalette;
     memcpy_P(palette, colors, sizeof(palette));
   }
+  const uint8_t blush = blushEnabled ? current.blush : 0;
+  if (colorTestActive) {
+    visibleBlush = blush;
+    previous = current;
+    return;
+  }
   bool changed = false;
   for (uint8_t i = 0; i < 3; ++i) {
     if (!recolor && samePart(previous.parts[i], current.parts[i])) continue;
@@ -253,7 +263,6 @@ void drawStep(const Step &current) {
     paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2), recolor);
     changed = true;
   }
-  const uint8_t blush = blushEnabled ? current.blush : 0;
   if (visibleBlush != blush) {
     if (!changed) lcd.startWrite();
     drawBlush(blush);
@@ -262,6 +271,35 @@ void drawStep(const Step &current) {
   }
   if (changed) lcd.endWrite();
   previous = current;
+}
+
+void drawFace() {
+  lcd.startWrite();
+  fillRect(0, 0, 320, 240, palette[0]);
+  for (const auto &entry : kChrome) {
+    ChromeRect rect;
+    memcpy_P(&rect, &entry, sizeof(rect));
+    fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
+  }
+  for (uint8_t i = 0; i < 3; ++i) {
+    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
+  }
+  if (visibleBlush) drawBlush(visibleBlush);
+  lcd.endWrite();
+}
+
+void showColorTest() {
+  constexpr uint16_t colors[] = {0x0000, 0xFFFF, 0xF800, 0x07E0, 0x001F};
+  constexpr uint8_t bandWidth = 64;
+  colorTestActive = true;
+  lcd.startWrite();
+  uint16_t x = 0;
+  for (uint16_t color : colors) {
+    fillRect(x, 0, bandWidth, 240, color);
+    x += bandWidth;
+  }
+  lcd.endWrite();
+  Serial.println(F("LCD colors (left to right): black white red green blue"));
 }
 
 void setBlushEnabled(bool enabled) {
@@ -415,10 +453,18 @@ void startLoginResult(LoginResult result) {
   }
 }
 
-void logout() {
-  pendingResult = LoginResult::None;
-  if (faceState == FaceState::LoggedOut) return;
-  cancelPreview();
+bool isSigningOut() {
+  return faceState == FaceState::LogoutQueued || faceState == FaceState::LoggingOut;
+}
+
+void startLogoutFarewell() {
+  faceState = FaceState::LoggingOut;
+  modeTransition = true;
+  startClip(kLogoutFarewellClip);
+  Serial.println(F("Logout_Farewell"));
+}
+
+void enterLoggedOut() {
   faceState = FaceState::LoggedOut;
   playing = false;
   modeTransition = false;
@@ -428,7 +474,27 @@ void logout() {
   Serial.println(F("Logout_Idle"));
 }
 
+void logout() {
+  if (faceState == FaceState::LoggedOut || isSigningOut()) return;
+  pendingResult = LoginResult::None;
+  if (faceState == FaceState::LoggedIn) {
+    if (playing) {
+      faceState = FaceState::LogoutQueued;
+      modeTransition = true;
+    } else {
+      startLogoutFarewell();
+    }
+    return;
+  }
+  cancelPreview();
+  enterLoggedOut();
+}
+
 void beginPasswordEntry() {
+  if (isSigningOut()) {
+    if (pendingResult == LoginResult::None) typingAfterLogout = true;
+    return;
+  }
   if (faceState == FaceState::LoggedIn || faceState == FaceState::PasswordEntry) return;
   pendingResult = LoginResult::None;
   cancelPreview();
@@ -445,6 +511,15 @@ void beginPasswordEntry() {
 }
 
 void requestLoginResult(LoginResult result) {
+  if (isSigningOut()) {
+    if (result == LoginResult::Success) {
+      typingAfterLogout = false;
+      pendingResult = result;
+    } else if (typingAfterLogout && pendingResult == LoginResult::None) {
+      pendingResult = result;
+    }
+    return;
+  }
   if (faceState == FaceState::LoggedIn) return;
   if (result == LoginResult::Failure && faceState == FaceState::Sleeping) {
     beginPasswordEntry();
@@ -470,6 +545,11 @@ void handleSerialCommand(const char *command) {
     setBlushEnabled(true);
   } else if (strcmp(command, "blush off") == 0) {
     setBlushEnabled(false);
+  } else if (strcmp(command, "colors") == 0) {
+    showColorTest();
+  } else if (strcmp(command, "face") == 0 && colorTestActive) {
+    colorTestActive = false;
+    drawFace();
   } else if (strcmp(command, "clips") == 0) {
     Serial.print(F("Clips "));
     Serial.println(kClipCount);
@@ -507,11 +587,26 @@ void readSerialCommands() {
 
 void finishPlayback() {
   playing = false;
+  if (previewClip != 0) {
+    if (faceState != FaceState::LogoutQueued) drawIdleFace();
+    Serial.print(F("Played "));
+    Serial.println(previewClip);
+    previewClip = 0;
+  }
+  if (faceState == FaceState::LogoutQueued) {
+    startLogoutFarewell();
+    return;
+  }
   if (modeTransition) {
     modeTransition = false;
-    if (pendingResult != LoginResult::None) {
-      const LoginResult result = pendingResult;
-      pendingResult = LoginResult::None;
+    const LoginResult result = pendingResult;
+    pendingResult = LoginResult::None;
+    if (faceState == FaceState::LoggingOut) {
+      enterLoggedOut();
+      if (typingAfterLogout) beginPasswordEntry();
+      typingAfterLogout = false;
+    }
+    if (result != LoginResult::None) {
       startLoginResult(result);
       return;
     }
@@ -524,11 +619,6 @@ void finishPlayback() {
       playPreview(id, alert);
       return;
     }
-  } else if (previewClip != 0) {
-    drawIdleFace();
-    Serial.print(F("Played "));
-    Serial.println(previewClip);
-    previewClip = 0;
   }
   idleStartedAt = millis();
 }
@@ -545,17 +635,7 @@ void setup() {
   memcpy_P(palette, kPalette, sizeof(palette));
   previous = readStep(readClip(kWakeGreetingClip).first);
   lcd.begin();
-  lcd.startWrite();
-  fillRect(0, 0, 320, 240, palette[0]);
-  for (const auto &entry : kChrome) {
-    ChromeRect rect;
-    memcpy_P(&rect, &entry, sizeof(rect));
-    fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
-  }
-  for (uint8_t i = 0; i < 3; ++i) {
-    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
-  }
-  lcd.endWrite();
+  drawFace();
   lcd.setDisplayEnabled(true);
   Serial.println(F("Sleeping"));
   idleStartedAt = millis();
