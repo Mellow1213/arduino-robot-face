@@ -107,7 +107,7 @@ internal sealed class FaceTester : Form
     {
         new StateDefinition(FaceMode.Sleeping, "잠든 입력 대기", "닫힌 눈", "입력이 시작되면 눈을 뜹니다.",
             PoseArt.Sleeping, new Rectangle(16, 112, 158, 62)),
-        new StateDefinition(FaceMode.PasswordEntry, "입력 대기", "무표정", "입력 없이 15초가 지나면 잠듭니다. 로그아웃 뒤에는 대기 동작도 재생됩니다.",
+        new StateDefinition(FaceMode.PasswordEntry, "입력 대기", "무표정", "입력 없이 5초가 지나면 잠듭니다. 로그아웃 뒤에는 작별 인사가 끝나면 시간을 셉니다.",
             PoseArt.Neutral, new Rectangle(294, 112, 164, 62), 1, 2, 3),
         new StateDefinition(FaceMode.LoggedIn, "로그인 후 대기", "기본 미소", "6초 대기 후 여덟 동작 중 하나를 무작위로 재생합니다.",
             PoseArt.Smile, new Rectangle(568, 112, 168, 62), 4, 5, 6, 7, 8, 9, 10, 11)
@@ -133,7 +133,7 @@ internal sealed class FaceTester : Form
             new Point(390, 246), new Point(390, 174)),
         new TransitionDefinition(FaceMode.LoggedIn, FaceMode.LoggedOut, "로그아웃", "logout", 16,
             new Rectangle(471, 150, 84, 24), new Point(568, 162), new Point(458, 162)),
-        new TransitionDefinition(FaceMode.PasswordEntry, FaceMode.Sleeping, "15초 후 잠들기", null, 0,
+        new TransitionDefinition(FaceMode.PasswordEntry, FaceMode.Sleeping, "5초 후 잠들기", null, 0,
             new Rectangle(136, 199, 126, 24), new Point(308, 174), new Point(308, 211),
             new Point(88, 211), new Point(88, 174))
     };
@@ -1241,7 +1241,7 @@ internal sealed class FaceTester : Form
         runTransition.Enabled = ready && editingTransition && !automaticTransition && currentState == transitionSource
             && SupportsTransition(selectedTransition);
         if (automaticTransition)
-            inspectorMotion.Text = "입력 대기 중 15초 동안 입력이 없으면 잠듭니다. 로그아웃 후에는 인사가 끝날 때부터 셉니다.";
+            inspectorMotion.Text = "입력 대기 중 5초 동안 입력이 없으면 잠듭니다. 로그아웃 후에는 인사가 끝날 때부터 셉니다.";
         else if (editingTransition)
             inspectorMotion.Text = clip != 0 ? "전환 동작 · " + AnimationName(clip) : "도착 상태의 기본 표정으로 이동합니다.";
         else

@@ -1,6 +1,6 @@
 # Arduino 로봇 얼굴
 
-Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다. Windows 테스트 앱에서 로그인 흐름과 애니메이션을 시험하고, Codex 작업 완료 신호를 화면과 피에조 알림음으로 받을 수 있습니다.
+Arduino Uno R3 한 대에서 Amber 얼굴 화면, IR 리모컨 로그인, 1602 LCD 게임 3종을 함께 실행합니다. Windows 테스트 앱은 얼굴 상태 확인과 Codex 완료 알림에 사용합니다. 재빌드 명령, 디버깅 절차와 검증 기록은 [인수인계 안내](docs/HANDOFF.md)에 있습니다.
 
 | 로그인 전 | 로그인 성공 | 로그인 실패 |
 | --- | --- | --- |
@@ -10,11 +10,33 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 
 | 항목 | 파일 |
 | --- | --- |
+| **UNO R3 한 대 통합 스케치** | [스케치 ZIP](Amber-Robot-Face-Game-Completion-Uno.zip?raw=true) · [소스 폴더](AmberRobotFaceGameCompletionUno) · [전체 배선도](UNO-R3-Complete-Wiring.png) |
 | **Amber Robot Face (Windows)** | [실행 파일 다운로드](AmberRobotFaceTester/AmberRobotFaceTester.exe?raw=true) · [C# 소스](AmberRobotFaceTester/AmberRobotFaceTester.cs) |
-| Uno R3 스케치 | [스케치 ZIP 다운로드](Amber-Robot-Face-Uno.zip?raw=true) · [메인 스케치](AmberRobotFaceUno/AmberRobotFaceUno.ino) · [애니메이션 데이터](AmberRobotFaceUno/FaceMedia.h) · [화면 드라이버](AmberRobotFaceUno/OpenDrainIli9341.cpp) |
-| IR 리모컨 · LCD 게임 | [Uno 스케치](IR_LCD_3Games/IR_LCD_3Games.ino) · [배선도](IR_LCD_3Games/IR_LCD_3Games_배선도.svg) |
+| 얼굴 화면 전용 스케치 | [스케치 ZIP 다운로드](Amber-Robot-Face-Uno.zip?raw=true) · [메인 스케치](AmberRobotFaceUno/AmberRobotFaceUno.ino) · [애니메이션 데이터](AmberRobotFaceUno/FaceMedia.h) · [화면 드라이버](AmberRobotFaceUno/OpenDrainIli9341.cpp) |
+| IR 리모컨 · LCD 게임 전용 | [Uno 스케치](IR_LCD_3Games/IR_LCD_3Games.ino) · [배선도](IR_LCD_3Games/IR_LCD_3Games_배선도.svg) |
 
-## Uno R3 스케치 업로드
+## UNO R3 한 대로 시작하기
+
+1. USB를 뺀 상태에서 [전체 배선도](UNO-R3-Complete-Wiring.png)에 따라 연결합니다. [편집용 SVG](UNO-R3-Complete-Wiring.svg) · [IR·1602 모듈 단자 확대도](IR-LCD-Module-Terminals.png)
+2. Arduino IDE 2에서 **Arduino AVR Boards 1.8.8**과 **IRremote 4.7.1**을 설치합니다.
+3. [통합 스케치 ZIP](Amber-Robot-Face-Game-Completion-Uno.zip?raw=true)을 풀고 `AmberRobotFaceGameCompletionUno/AmberRobotFaceGameCompletionUno.ino`를 엽니다. **Arduino Uno**와 연결된 포트를 선택해 검증·업로드합니다.
+4. 1602 LCD에 `Tap 0-9 or 100+`가 표시되면 리모컨 숫자로 시연용 비밀번호 `1234`를 입력합니다. `100+`로 입력을 시작할 수도 있어요.
+
+| 부품 | UNO R3 연결 |
+| --- | --- |
+| THL-CD11 캐릭터 화면 | `CS → D2`, `RESET → D3`, `SCK → D4`, `SDI/MOSI → D5`, `DC/RS → D6`. 그림의 3.3V 풀업 저항을 사용합니다. |
+| 1602 I²C LCD | `SDA → A4`, `SCL → A5`, `VCC → 5V`, `GND → GND`. 기본 주소는 `0x27`이고 `0x3F`도 감지합니다. |
+| 5V 지원 IR 수신기 | `OUT/S → D8`, `VCC → 5V`, `GND → GND`. 기판의 단자 이름을 확인합니다. |
+| 왼쪽·오른쪽 푸시버튼 | `D7 ↔ 왼쪽 버튼 ↔ GND`, `D10 ↔ 오른쪽 버튼 ↔ GND`. 스케치가 내부 풀업을 켭니다. |
+| 피에조·B10K 음량 다이얼 | `D9 → 330Ω~2.2kΩ → 피에조 +`, 피에조 `− → GND`. 다이얼 가운데 핀은 `A0`, 양 끝은 `5V`와 `GND`에 연결합니다. |
+
+화면 두 개, 수신기, 버튼과 음향 회로는 같은 UNO의 GND를 공유합니다. **THL-CD11의 3.3V 풀업 레일과 5V 전원 레일은 분리**합니다.
+
+- 로그인 후 리모컨 `1`은 **Catch**, `2`는 **Add**, `3`은 **Charge**를 시작합니다. 리모컨 이전·다음 키나 왼쪽·오른쪽 버튼을 사용합니다. Add의 숫자 입력은 리모컨을 사용합니다.
+- `100+`는 게임 중에 메뉴로 돌아갑니다. `200+`를 누르면 작별 표정을 바로 재생하고, 인사가 끝난 뒤 **5초 후** 잠듭니다.
+- 로그인과 로그아웃에 각각 1초 멜로디가 있고, 로그인한 동안 기본 표정과 대기 표정의 홍조가 유지됩니다.
+
+## 얼굴 화면 전용 스케치
 
 1. 스케치 ZIP을 풀고 Arduino IDE 2에서 `AmberRobotFaceUno/AmberRobotFaceUno.ino`를 엽니다. 압축을 푼 폴더의 헤더와 드라이버도 함께 사용합니다.
 2. 보드 매니저에서 **Arduino AVR Boards**를 설치하고 **도구 → 보드 → Arduino Uno**와 연결된 COM 포트를 선택합니다. **검증**을 누른 뒤 **업로드**합니다.
@@ -36,7 +58,7 @@ Arduino Uno R3와 ILI9341 화면에 Amber 캐릭터의 표정을 표시합니다
 Amber Robot Face는 Windows에서 Uno R3의 얼굴 애니메이션과 피에조 알림음을 시험하는 앱입니다. USB 시리얼로 명령을 보내고 보드가 응답한 상태를 화면에 표시합니다.
 
 1. Uno에 스케치를 올리고 USB로 연결한 뒤 `AmberRobotFaceTester.exe`를 실행합니다.
-2. Uno의 COM 포트를 선택하고 **연결**을 누릅니다. 포트가 목록에 뜨지 않으면 **새로 고침**을 누릅니다.
+2. **얼굴** 항목에서 Uno 포트를 선택하고 **연결**을 누릅니다. 포트가 목록에 뜨지 않으면 **새로 고침**을 누릅니다. 한 대 통합 구성에서는 이 포트 하나로 테스트 앱을 사용합니다.
 3. 그래프에서 화살표를 선택하고 **전환 실행**을 눌러 로그인 흐름을 확인합니다. 노란색 노드와 **현재 애니메이션**은 Uno가 보고한 상태를 표시합니다. 화면 아래 **통신 기록**에서 보드 응답을 볼 수 있습니다.
 
 | 동작 | 결과 |
@@ -45,12 +67,16 @@ Amber Robot Face는 Windows에서 Uno R3의 얼굴 애니메이션과 피에조 
 | **로그인 성공** | 홍조가 있는 인사를 재생합니다. 로그인 상태에서는 홍조를 유지하고, 6초마다 대기 동작 8개 중 하나를 재생합니다. |
 | **로그인 실패** | 붉게 화난 표정을 한 번 재생한 뒤 같은 입력 대기 상태로 돌아갑니다. |
 | **로그아웃** | 작별 표정을 재생하고 입력 대기 상태로 돌아갑니다. |
-| **15초 후 잠들기** | 입력 대기 상태가 15초 동안 이어지면 자동으로 눈을 감습니다. |
+| **잠들기** | 한 대 통합 스케치는 입력 대기에서 5초 후 자동으로 눈을 감습니다. 얼굴 전용 스케치의 대기 시간은 15초입니다. |
 | **완료 알림 테스트** | OpenAI 로고 페이드와 피에조 알림음을 재생합니다. 음량은 B10K 다이얼로 조절합니다. |
 
 그래프에서 상태를 선택해 동작을 미리 보거나 **무작위**로 재생할 수 있습니다. **이름 편집**에서 바꾼 이름은 Windows 사용자별로 저장됩니다.
 
-### IR 리모컨과 LCD 게임
+### 기존 구성별 스케치
+
+[완료 로고 적용 전 1대 통합 스케치](AmberRobotFaceGameUno)는 이전 동작을 확인할 수 있도록 함께 보관합니다. 얼굴과 게임을 별도 Uno에 설치하려면 아래 두 대 구성을 사용합니다.
+
+### Uno 두 대에서 IR 리모컨과 LCD 게임
 
 게임용 Uno에는 [게임 스케치](IR_LCD_3Games/IR_LCD_3Games.ino)를 올립니다. Arduino IDE에서 IRremote 4.x와 LiquidCrystal_I2C 라이브러리를 설치합니다. 수신기 신호는 D8, 왼쪽·오른쪽 버튼은 D7과 D10, I²C LCD는 A4와 A5에 연결합니다. [UNO 핀 확대 배선도 (PNG)](IR-Receiver-UNO-R3.png) · [편집용 SVG](IR-Receiver-UNO-R3.svg)
 
@@ -65,7 +91,7 @@ Amber Robot Face는 Windows에서 Uno R3의 얼굴 애니메이션과 피에조 
 | `typing` | 입력 시작 |
 | `login success` 또는 `login` | 로그인 성공 |
 | `login fail` 또는 `fail` | 로그인 실패 |
-| `logout` | 작별 표정을 재생한 뒤 로그아웃 |
+| `logout` | 로그인 세션을 끝내고 작별 표정을 재생 |
 | `clips` / `play 15` / `play 16` | 애니메이션 개수 조회 / 화난 표정 / 작별 표정 |
 | `done` | OpenAI 로고 페이드와 피에조 알림 |
 | `blush off` / `blush on` | 홍조 끄기 / 켜기 |
