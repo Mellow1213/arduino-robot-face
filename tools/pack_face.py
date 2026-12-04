@@ -12,6 +12,7 @@ FPS = 30
 SCALE = 4
 STAGE = 64
 SHARED_ROW = 32
+ROW_SEQUENCE = 255
 COVERAGE_LEVELS = (2, 8, 14)
 RGB = np.array([[0, 0, 0], [24, 68, 85], [65, 152, 185], [135, 232, 255]], dtype=np.uint16)
 AMBER_RGB = np.array([[8, 4, 0], [76, 54, 21], [169, 122, 50], [255, 185, 77]], dtype=np.uint16)
@@ -420,32 +421,82 @@ def glyph_rows(pixels):
     return top, rows
 
 
-def pack_atlas(atlas):
+def best_row_sequence(glyphs):
+    # A reference costs two bytes; a dictionary entry adds a length and a 16-bit offset.
+    counts = Counter()
+    for rows in glyphs:
+        next_start = {}
+        for start in range(len(rows)):
+            for end in range(start + 1, min(start + 22, len(rows)) + 1):
+                if rows[end - 1][0] == ROW_SEQUENCE:
+                    break  # Keep references one level deep on the UNO.
+                if end == start + 1:
+                    continue
+                sequence = tuple(rows[start:end])
+                if start >= next_start.get(sequence, 0):
+                    counts[sequence] += 1
+                    next_start[sequence] = end
+    best, best_saving = (), 0
+    for sequence, count in counts.items():
+        if count > 1:
+            size = sum(map(len, sequence))
+            saving = count * (size - 2) - size - 3
+            if saving > best_saving:
+                best, best_saving = sequence, saving
+    return best
+
+
+def pack_row_sequences(glyphs):
+    offsets, data = [], bytearray()
+    while len(offsets) < 256:
+        sequence = best_row_sequence(glyphs)
+        if not sequence:
+            break
+        reference = bytes((ROW_SEQUENCE, len(offsets)))
+        offsets.append(len(data))
+        data.append(len(sequence))
+        data.extend(b"".join(sequence))
+        for rows in glyphs:
+            packed = []
+            i = 0
+            while i < len(rows):
+                if tuple(rows[i:i + len(sequence)]) == sequence:
+                    packed.append(reference)
+                    i += len(sequence)
+                else:
+                    packed.append(rows[i])
+                    i += 1
+            rows[:] = packed
+    assert len(data) < 65536
+    return offsets, data
+
+
+def pack_atlas(atlas, *, sequences=False):
     frequencies = Counter(row for _, rows in atlas for row in rows)
     profitable = [(count * (len(row) - 1) - len(row) - 2, row)
                   for row, count in frequencies.items()]
-    frequent = [row for saving, row in sorted(profitable, reverse=True)[:256 - SHARED_ROW] if saving > 0]
+    row_limit = ROW_SEQUENCE if sequences else 256
+    frequent = [row for saving, row in sorted(profitable, reverse=True)[:row_limit - SHARED_ROW] if saving > 0]
     offsets, dictionary = [], bytearray()
     for row in frequent:
         offsets.append(len(dictionary))
         dictionary.extend(row)
-    row_ids = {row: SHARED_ROW + i for i, row in enumerate(frequent)}
+    row_ids = {row: bytes((SHARED_ROW + i,)) for i, row in enumerate(frequent)}
+    tokens = [[row_ids.get(row, row) for row in rows] for _, rows in atlas]
+    sequence_offsets, sequence_data = pack_row_sequences(tokens) if sequences else ([], b"")
     entries, stream = [], bytearray()
-    for top, rows in atlas:
+    for (top, rows), encoded in zip(atlas, tokens):
         entries.append((len(stream), top, len(rows)))
-        for source in rows:
-            if source in row_ids:
-                stream.append(row_ids[source])
-            else:
-                stream.extend(source)
-    return entries, stream, offsets, dictionary
+        stream.extend(b"".join(encoded))
+    return entries, stream, offsets, dictionary, sequence_offsets, sequence_data
 
 
-def pack_steps(frames, block_size):
-    # Store a full frame at each block start, then a tick count and changed fields.
+def pack_steps(frames, clip_starts):
+    # Each clip is independently seekable. Its first step is absolute, the rest are deltas.
+    starts = set(clip_starts)
     offsets, stream = [], bytearray()
     for index, frame in enumerate(frames):
-        if index % block_size == 0:
+        if index in starts:
             offsets.append(len(stream))
             stream.extend(frame)
             continue
@@ -458,6 +509,8 @@ def pack_steps(frames, block_size):
         if ticks > 31:
             stream.append(ticks)
         stream.extend(frame[field] for field in fields)
+    offsets.append(len(stream))
+    assert offsets[-1] < 65536
     return offsets, stream
 
 
@@ -588,13 +641,14 @@ def main():
         Image.fromarray(rendered).save(preview / f"frame-{frame_index:03}.png")
     if not args.header:
         return
-    glyphs, stream, offsets, dictionary = pack_atlas(atlas)
+    glyphs, stream, offsets, dictionary, sequence_offsets, sequence_data = pack_atlas(atlas, sequences=firmware)
     step_bytes = len(frames) * (10 + has_blush)
     if firmware:
-        step_block = 8
-        step_offsets, step_data = pack_steps(frames, step_block)
-        step_lines = [f"constexpr uint8_t kStepBlockSize = {step_block};\n",
-                      cpp_array("kStepOffsets", "uint16_t", step_offsets),
+        step_offsets, step_data = pack_steps(frames, clip_starts)
+        step_lines = [f"constexpr uint8_t kRowSequence = {ROW_SEQUENCE};\n",
+                      cpp_array("kRowSequenceOffsets", "uint16_t", sequence_offsets),
+                      cpp_array("kRowSequences", "uint8_t", list(sequence_data)),
+                      cpp_array("kClipOffsets", "uint16_t", step_offsets),
                       cpp_array("kStepData", "uint8_t", list(step_data))]
         step_bytes = len(step_data) + 2 * len(step_offsets)
     else:
@@ -644,10 +698,11 @@ def main():
                     continue
                 rest = clip_starts[login_idle_first if index >= logout_count and index != login_failure_clip else 0]
                 assert frames[first][1:] == frames[end - 1][1:] == frames[rest][1:]
-        lines += ["struct Clip { uint16_t first, end; };\n",
-                  "const Clip kClips[] PROGMEM = {\n" + ",\n".join(
-                      f"  {{{first}, {end}}}" for first, end in clip_ranges
-                  ) + "\n};\n"]
+        if not firmware:
+            lines += ["struct Clip { uint16_t first, end; };\n",
+                      "const Clip kClips[] PROGMEM = {\n" + ",\n".join(
+                          f"  {{{first}, {end}}}" for first, end in clip_ranges
+                      ) + "\n};\n"]
         if firmware:
             lines.append(f"constexpr uint8_t kLoginGreetingClip = {logout_count};\n"
                          f"constexpr uint8_t kWakeGreetingClip = {logout_count + 1};\n"
@@ -667,7 +722,8 @@ def main():
     assert len(glyphs) <= 256 and len(stream) < 65536 and all(0 < entry[0] < 256 for entry in frames)
     args.header.write_text("\n".join(lines), encoding="ascii")
     size = (len(glyphs)*4 + step_bytes + len(stream) + 2*len(offsets)
-            + len(dictionary) + len(colors)*2 + len(chrome)*8 + (len(clips)*4 if amber else 0))
+            + len(sequence_data) + 2*len(sequence_offsets) + len(dictionary)
+            + len(colors)*2 + len(chrome)*8 + (len(clips)*4 if amber and not firmware else 0))
     print(f"{len(glyphs)} glyphs, {len(frames)} steps, {size} bytes of packed animation")
 
 
