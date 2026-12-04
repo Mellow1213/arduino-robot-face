@@ -35,6 +35,7 @@ uint8_t visibleBlush;
 char modeCommand[sizeof("blush off")];
 uint8_t commandSize;
 bool discardCommand;
+bool colorTestActive;
 
 struct Edges {
   const uint8_t *pending = nullptr;
@@ -214,6 +215,12 @@ void drawStep(const Step &current) {
     const uint16_t *colors = current.tint ? &kFailurePalettes[(current.tint - 1) * 4] : kPalette;
     memcpy_P(palette, colors, sizeof(palette));
   }
+  const uint8_t blush = blushEnabled ? current.blush : 0;
+  if (colorTestActive) {
+    visibleBlush = blush;
+    previous = current;
+    return;
+  }
   bool changed = false;
   for (uint8_t i = 0; i < 3; ++i) {
     if (!recolor && samePart(previous.parts[i], current.parts[i])) continue;
@@ -221,7 +228,6 @@ void drawStep(const Step &current) {
     paintPart(Scanner(previous.parts[i], i < 2), Scanner(current.parts[i], i < 2), recolor);
     changed = true;
   }
-  const uint8_t blush = blushEnabled ? current.blush : 0;
   if (visibleBlush != blush) {
     if (!changed) lcd.startWrite();
     drawBlush(blush);
@@ -230,6 +236,35 @@ void drawStep(const Step &current) {
   }
   if (changed) lcd.endWrite();
   previous = current;
+}
+
+void drawFace() {
+  lcd.startWrite();
+  fillRect(0, 0, 320, 240, palette[0]);
+  for (const auto &entry : kChrome) {
+    ChromeRect rect;
+    memcpy_P(&rect, &entry, sizeof(rect));
+    fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
+  }
+  for (uint8_t i = 0; i < 3; ++i) {
+    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
+  }
+  if (visibleBlush) drawBlush(visibleBlush);
+  lcd.endWrite();
+}
+
+void showColorTest() {
+  constexpr uint16_t colors[] = {0x0000, 0xFFFF, 0xF800, 0x07E0, 0x001F};
+  constexpr uint8_t bandWidth = 64;
+  colorTestActive = true;
+  lcd.startWrite();
+  uint16_t x = 0;
+  for (uint16_t color : colors) {
+    fillRect(x, 0, bandWidth, 240, color);
+    x += bandWidth;
+  }
+  lcd.endWrite();
+  Serial.println(F("LCD colors (left to right): black white red green blue"));
 }
 
 void setBlushEnabled(bool enabled) {
@@ -329,6 +364,11 @@ void readModeCommand() {
         else if (strcmp(modeCommand, "fail") == 0) showLoginFailure();
         else if (strcmp(modeCommand, "blush on") == 0) setBlushEnabled(true);
         else if (strcmp(modeCommand, "blush off") == 0) setBlushEnabled(false);
+        else if (strcmp(modeCommand, "colors") == 0) showColorTest();
+        else if (strcmp(modeCommand, "face") == 0 && colorTestActive) {
+          colorTestActive = false;
+          drawFace();
+        }
       }
       commandSize = 0;
       discardCommand = false;
@@ -347,17 +387,7 @@ void setup() {
   memcpy_P(palette, kPalette, sizeof(palette));
   previous = readStep(readClip(kWakeGreetingClip).first);
   lcd.begin();
-  lcd.startWrite();
-  fillRect(0, 0, 320, 240, palette[0]);
-  for (const auto &entry : kChrome) {
-    ChromeRect rect;
-    memcpy_P(&rect, &entry, sizeof(rect));
-    fillRect(rect.x, rect.y, rect.width, rect.height, rect.color);
-  }
-  for (uint8_t i = 0; i < 3; ++i) {
-    paintPart(Scanner(), Scanner(previous.parts[i], i < 2), false);
-  }
-  lcd.endWrite();
+  drawFace();
   lcd.setDisplayEnabled(true);
   Serial.println(F("Sleeping"));
   idleStartedAt = millis();
