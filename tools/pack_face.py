@@ -15,7 +15,7 @@ SHARED_ROW = 32
 ROW_SEQUENCE = 255
 COVERAGE_LEVELS = (2, 8, 14)
 RGB = np.array([[0, 0, 0], [24, 68, 85], [65, 152, 185], [135, 232, 255]], dtype=np.uint16)
-AMBER_RGB = np.array([[8, 4, 0], [76, 54, 21], [169, 122, 50], [255, 185, 77]], dtype=np.uint16)
+AMBER_RGB = np.array([[0, 0, 0], [76, 54, 21], [169, 122, 50], [255, 185, 77]], dtype=np.uint16)
 FAILURE_RGB = np.array([AMBER_RGB[0], [80, 30, 24], [171, 54, 48], [252, 73, 72]], dtype=np.uint16)
 BLUSH_RGB = np.array([AMBER_RGB[0], [147, 63, 42], [245, 128, 108]], dtype=np.uint16)
 BLUSH_X = (90, 204)
@@ -514,6 +514,28 @@ def pack_steps(frames, clip_starts):
     return offsets, stream
 
 
+def game_poses(frames, clip_starts):
+    # Each pair selects a clip and a 30 FPS tick, in game pose ID order.
+    locations = (
+        (0, 6), (0, 0),          # Reaction: wait, go
+        (0, 4), (1, 20),         # Math: number, answer
+        (4, 0), (5, 16), (8, 0), # Charge: empty, half, full
+        (14, 31), (6, 50),       # Win, lose
+    )
+    poses = []
+    for clip, tick in locations:
+        start = clip_starts[clip]
+        end = clip_starts[clip + 1]
+        for frame in frames[start:end]:
+            if tick < frame[0]:
+                poses.append([*frame[:-1], 0])  # Keep game poses in the amber palette.
+                break
+            tick -= frame[0]
+        else:
+            raise ValueError(f"Game pose is outside clip {clip}")
+    return poses
+
+
 def palette565(colors):
     return ((colors[:, 0] >> 3) << 11) | ((colors[:, 1] >> 2) << 5) | (colors[:, 2] >> 3)
 
@@ -527,6 +549,15 @@ def expand565(colors):
 def cpp_array(name, kind, values):
     lines = [", ".join(str(v) for v in values[i:i + 20]) for i in range(0, len(values), 20)]
     return f"const {kind} {name}[] PROGMEM = {{\n  " + ",\n  ".join(lines) + "\n};\n"
+
+
+def cpp_steps(name, frames):
+    rows = []
+    for frame in frames:
+        parts = ", ".join("{" + ", ".join(map(str, frame[i:i + 3])) + "}" for i in (1, 4, 7))
+        effects = "".join(f", {value}" for value in frame[10:])
+        rows.append(f"  {{{frame[0]}, {{{parts}}}{effects}}}")
+    return f"const Step {name}[] PROGMEM = {{\n" + ",\n".join(rows) + "\n};\n"
 
 
 def main():
@@ -644,20 +675,21 @@ def main():
     glyphs, stream, offsets, dictionary, sequence_offsets, sequence_data = pack_atlas(atlas, sequences=firmware)
     step_bytes = len(frames) * (10 + has_blush)
     if firmware:
-        step_offsets, step_data = pack_steps(frames, clip_starts)
+        # Sleep plays the password wake poses backward, packed in playback order.
+        sleep_start = clip_starts[logout_count + 2]
+        sleep_end = clip_starts[login_failure_clip]
+        sleep_frames = frames[sleep_start:sleep_end][::-1]
+        step_offsets, step_data = pack_steps(frames + sleep_frames, [*clip_starts, len(frames)])
+        game_pose_data = game_poses(frames, clip_starts)
         step_lines = [f"constexpr uint8_t kRowSequence = {ROW_SEQUENCE};\n",
                       cpp_array("kRowSequenceOffsets", "uint16_t", sequence_offsets),
                       cpp_array("kRowSequences", "uint8_t", list(sequence_data)),
                       cpp_array("kClipOffsets", "uint16_t", step_offsets),
-                      cpp_array("kStepData", "uint8_t", list(step_data))]
-        step_bytes = len(step_data) + 2 * len(step_offsets)
+                      cpp_array("kStepData", "uint8_t", list(step_data)),
+                      cpp_steps("kGamePoses", game_pose_data)]
+        step_bytes = len(step_data) + 2 * len(step_offsets) + sum(map(len, game_pose_data))
     else:
-        step_lines = [
-             "const Step kSteps[] PROGMEM = {\n" + ",\n".join(
-                 "  {" + str(entry[0]) + ", {" + ", ".join(
-                     "{" + ", ".join(map(str, entry[i:i+3])) + "}" for i in (1, 4, 7)
-                 ) + "}" + "".join(f", {value}" for value in entry[10:]) + "}" for entry in frames
-             ) + "\n};\n"]
+        step_lines = [cpp_steps("kSteps", frames)]
     lines = ["#pragma once\n#include <avr/pgmspace.h>\n#include <stdint.h>\n",
              f"constexpr uint16_t kFramePeriodUs = {1000000 // FPS};\nconstexpr uint8_t kStage = {STAGE};\n",
              f"constexpr uint8_t kEyeScaleTwice = {eye_scale_twice};\n",
@@ -709,7 +741,8 @@ def main():
                          f"constexpr uint8_t kPasswordWakeClip = {logout_count + 2};\n"
                          f"constexpr uint8_t kLoginFailureClip = {login_failure_clip};\n"
                          f"constexpr uint8_t kLogoutFarewellClip = {logout_farewell_clip};\n"
-                         f"constexpr uint8_t kLoginClipFirst = {login_idle_first};\n")
+                         f"constexpr uint8_t kLoginClipFirst = {login_idle_first};\n"
+                         f"constexpr uint8_t kSleepClip = {len(clips)};\n")
             lines.append(cpp_array("kFailurePalettes", "uint16_t", failure_palettes.ravel().tolist()))
     if has_blush:
         lines += [f"constexpr uint8_t kBlushY = {BLUSH_Y}, kBlushWidth = {BLUSH_WIDTH}, "

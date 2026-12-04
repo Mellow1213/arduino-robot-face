@@ -4,7 +4,7 @@
   배선 (아두이노 우노 기준)
     적외선 수신기: 신호 출력 → 8번, 전원 → 5V, 접지 → GND
     LCD I2C 모듈: SDA → A4, SCL → A5, 전원 → 5V, 접지 → GND
-    왼쪽 버튼: D9 ↔ 버튼 ↔ GND, 오른쪽 버튼: D10 ↔ 버튼 ↔ GND
+    왼쪽 버튼: D7 ↔ 버튼 ↔ GND, 오른쪽 버튼: D10 ↔ 버튼 ↔ GND
     INPUT_PULLUP 사용: 별도 저항 불필요
 
   사용 순서
@@ -18,6 +18,9 @@
 
   자료의 21버튼 명령표에서 가운데 100+는 0x19, 오른쪽 200+는 0x0D로 설정했다.
   실제 리모컨의 버튼 코드가 다르면 아래 KEY_LOGIN/KEY_LOGOUT 값을 변경한다.
+
+  얼굴 연결: 게임 Uno와 얼굴 Uno를 USB로 연결하고 Amber Robot Face 테스터에서
+  각 포트를 선택한다. 게임 Uno는 게임 표정이 바뀔 때 "Game n"을 115200으로 보낸다.
 
   LCD 화면 문구만 영문으로 작성했다. 일반 1602 LCD는 한글을 바로 표시하지 못한다.
   코드 설명 주석은 한글이고, 라이브러리 이름과 함수 이름은 컴파일을 위해 원문을 쓴다.
@@ -415,7 +418,7 @@ int8_t LoginPanel::toDigit(uint16_t command) {
 // ── 로그인 후 게임 ──────────────────────────────────────────────────────
 // 리모컨 1/2/3: 게임 선택, 100+: 메뉴, 200+: 로그아웃
 // 버튼은 입력 핀과 GND 사이에 연결한다. INPUT_PULLUP이므로 눌림=LOW.
-const uint8_t LEFT_BUTTON_PIN = 9;
+const uint8_t LEFT_BUTTON_PIN = 7;
 const uint8_t RIGHT_BUTTON_PIN = 10;
 
 struct PushButton {
@@ -446,13 +449,17 @@ struct PushButton {
 
 class MiniGames {
  public:
-  enum Mood : uint8_t { NO_MOOD, GAME_START, GAME_WIN, GAME_LOSE };
+  // 얼굴 Uno와 테스터가 같은 번호를 사용한다.
+  enum FacePose : uint8_t {
+    FACE_MENU, REACTION_WAIT, REACTION_GO, MATH_NUMBER, MATH_ANSWER,
+    CHARGE_EMPTY, CHARGE_HALF, CHARGE_FULL, GAME_WIN, GAME_LOSE
+  };
 
   explicit MiniGames(LoginPanel& panel) : panel_(panel) {}
   void reset();
   void update(unsigned long now, bool left, bool right,
               bool hasRemote, uint16_t remoteCommand);
-  Mood takeMood();
+  FacePose facePose() const { return facePose_; }
 
  private:
   enum Mode : uint8_t { MENU, REACTION, MATH, CHARGE };
@@ -460,7 +467,7 @@ class MiniGames {
   LoginPanel& panel_;
   Mode mode_ = MENU;
   Phase phase_ = WAITING;
-  Mood mood_ = NO_MOOD;
+  FacePose facePose_ = FACE_MENU;
   unsigned long nextAt_ = 0;
   unsigned long goAt_ = 0;
   bool targetRight_ = false;
@@ -493,15 +500,9 @@ class MiniGames {
 void MiniGames::reset() {
   mode_ = MENU;
   phase_ = WAITING;
-  mood_ = NO_MOOD;
+  facePose_ = FACE_MENU;
   digitCount_ = 0;
   panel_.setRobotStatus(F("1:Catch 2:Add"), F("3:Charge 200+Off"));
-}
-
-MiniGames::Mood MiniGames::takeMood() {
-  Mood value = mood_;
-  mood_ = NO_MOOD;
-  return value;
 }
 
 void MiniGames::startReaction(unsigned long now) {
@@ -509,7 +510,7 @@ void MiniGames::startReaction(unsigned long now) {
   phase_ = WAITING;
   targetRight_ = random(2) == 1;
   goAt_ = now + random(1500, 3500);
-  mood_ = GAME_START;
+  facePose_ = REACTION_WAIT;
   panel_.setRobotStatus(F("Ready, buddy?"), F("Wait for GO! :)"));
 }
 
@@ -517,12 +518,12 @@ void MiniGames::startMath(unsigned long now) {
   mode_ = MATH;
   questionIndex_ = 0;
   score_ = 0;
-  mood_ = GAME_START;
   newMathQuestion(now);
 }
 
 // 매 문제마다 1~9 중 숫자 5개를 새로 뽑는다.
 void MiniGames::newMathQuestion(unsigned long now) {
+  facePose_ = MATH_NUMBER;
   total_ = 0;
   for (uint8_t i = 0; i < 5; ++i) {
     numbers_[i] = random(1, 10);
@@ -546,6 +547,7 @@ void MiniGames::beginMathFlash(unsigned long now) {
 }
 
 void MiniGames::showMath() {
+  facePose_ = MATH_ANSWER;
   char prompt[17];
   char answer[3] = {'_', '_', '\0'};
   for (uint8_t i = 0; i < digitCount_; ++i) answer[i] = '0' + digits_[i];
@@ -561,7 +563,7 @@ void MiniGames::startCharge(unsigned long now) {
   nextAt_ = now + 700;
   chargeCount_ = 0;
   expectRight_ = false;  // 첫 입력은 왼쪽 버튼
-  mood_ = GAME_START;
+  facePose_ = CHARGE_EMPTY;
   panel_.setRobotStatus(F("Psst... help me!"), F("Tap L-R-L-R! :)"));
 }
 
@@ -580,7 +582,7 @@ void MiniGames::finish(const __FlashStringHelper* first,
                        bool won, unsigned long now) {
   phase_ = RESULT;
   nextAt_ = now + 2200;
-  mood_ = won ? GAME_WIN : GAME_LOSE;
+  facePose_ = won ? GAME_WIN : GAME_LOSE;
   panel_.setRobotStatus(first, second);
 }
 
@@ -588,7 +590,7 @@ void MiniGames::finish(const __FlashStringHelper* first,
                        const char* second, bool won, unsigned long now) {
   phase_ = RESULT;
   nextAt_ = now + 2200;
-  mood_ = won ? GAME_WIN : GAME_LOSE;
+  facePose_ = won ? GAME_WIN : GAME_LOSE;
   panel_.setRobotStatus(first, second);
 }
 
@@ -608,6 +610,7 @@ void MiniGames::update(unsigned long now, bool left, bool right,
 
   if (phase_ == RESULT) {
     if (static_cast<long>(now - nextAt_) >= 0) reset();
+    else if (facePose_ == CHARGE_FULL && static_cast<long>(now - nextAt_) >= -1500) facePose_ = GAME_WIN;
     return;
   }
 
@@ -618,6 +621,7 @@ void MiniGames::update(unsigned long now, bool left, bool right,
       } else if (static_cast<long>(now - goAt_) >= 0) {
         phase_ = PLAYING;
         goAt_ = now;
+        facePose_ = REACTION_GO;
         panel_.setRobotStatus(targetRight_ ? F("GO! RIGHT >") : F("GO! < LEFT"),
                               F("Catch me! :)"));
       }
@@ -686,10 +690,10 @@ void MiniGames::update(unsigned long now, bool left, bool right,
       nextAt_ = now + 1200;
       if (answer == total_) {
         ++score_;
-        mood_ = GAME_WIN;
+        facePose_ = GAME_WIN;
         panel_.setRobotStatus(F("Yay! You helped!"), F("I feel smart! :)"));
       } else {
-        mood_ = GAME_LOSE;
+        facePose_ = GAME_LOSE;
         snprintf_P(text_, sizeof(text_), PSTR("Sum was %u"), total_);
         panel_.setRobotStatus(F("Oh no... :("), text_);
       }
@@ -710,7 +714,9 @@ void MiniGames::update(unsigned long now, bool left, bool right,
         expectRight_ = !expectRight_;
         if (chargeCount_ >= 10) {
           finish(F("I'm awake! ^_^"), F("Thanks, buddy!"), true, now);
+          facePose_ = CHARGE_FULL;
         } else {
+          if (chargeCount_ == 5) facePose_ = CHARGE_HALF;
           showCharge(now);
         }
       } else {
@@ -731,13 +737,23 @@ LoginPanel login(IR_RECEIVE_PIN, LCD_I2C_ADDRESS, LOGIN_PASSWORD);
 PushButton leftButton, rightButton;
 MiniGames games(login);
 bool wasLoggedIn = false;
+uint8_t lastFacePose = 255;
+
+void publishFacePose(MiniGames::FacePose pose) {
+  while (Serial.available()) {
+    if (Serial.read() == '?') lastFacePose = 255;  // 테스터가 연결될 때 현재 상태 재전송
+  }
+  if (lastFacePose == pose) return;
+  lastFacePose = pose;
+  Serial.print(F("Game "));
+  Serial.println(lastFacePose);
+}
 
 void setup() {
+  Serial.begin(115200);
   login.begin();
   leftButton.begin(LEFT_BUTTON_PIN);
   rightButton.begin(RIGHT_BUTTON_PIN);
-  randomSeed(analogRead(A0));  // 다른 센서가 A0을 사용하면 초기화 방식 변경
-  // 향후 얼굴 모듈의 초기화 함수를 이곳에 연결
 }
 
 void loop() {
@@ -748,19 +764,17 @@ void loop() {
 
   const LoginPanel::Event event = login.takeEvent();
   if (event == LoginPanel::LOGIN_SUCCESS) {
+    randomSeed(micros());  // 리모컨 입력 시점으로 게임 난수를 초기화한다.
     games.reset();
     wasLoggedIn = true;
-    // 향후 얼굴 모듈: 로그인 성공 표정
   } else if (event == LoginPanel::LOGGED_OUT) {
     wasLoggedIn = false;
-    // 향후 얼굴 모듈: 작별 표정 + 실제 모터 정지
-  } else if (event == LoginPanel::LOGIN_FAILURE) {
-    // 향후 얼굴 모듈: 실패 표정
   }
 
   if (!login.isLoggedIn()) {
     uint16_t ignored;
     login.takeGameCommand(ignored);
+    publishFacePose(MiniGames::FACE_MENU);
     return;
   }
   if (!wasLoggedIn) { games.reset(); wasLoggedIn = true; }
@@ -768,10 +782,5 @@ void loop() {
   uint16_t command = 0;
   const bool hasRemote = login.takeGameCommand(command);
   games.update(now, left, right, hasRemote, command);
-  switch (games.takeMood()) {
-    case MiniGames::GAME_START: /* 향후 얼굴 모듈: 호기심 표정 */ break;
-    case MiniGames::GAME_WIN:   /* 향후 얼굴 모듈: 신나는 표정 */ break;
-    case MiniGames::GAME_LOSE:  /* 향후 얼굴 모듈: 아쉬운 표정 */ break;
-    default: break;
-  }
+  publishFacePose(games.facePose());
 }
