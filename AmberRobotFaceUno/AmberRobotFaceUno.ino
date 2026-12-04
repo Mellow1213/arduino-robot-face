@@ -41,7 +41,7 @@ volatile uint16_t alertPhase;
 volatile uint8_t alertAmplitude;
 volatile uint8_t alertSquareMix;
 constexpr uint8_t kEventOrder[] = {0, 1, 0, 2};  // Blink, look left, blink, look right.
-constexpr uint8_t kClipCount = sizeof(kClips) / sizeof(kClips[0]);
+constexpr uint8_t kClipCount = sizeof(kClipOffsets) / sizeof(kClipOffsets[0]) - 1;
 constexpr uint8_t kLoginClipCount = kClipCount - kLoginClipFirst;
 constexpr uint8_t kFirstLoginMotionId = 4;
 constexpr uint8_t kFirstTransitionId = kFirstLoginMotionId + kLoginClipCount;
@@ -54,8 +54,9 @@ OpenDrainIli9341 lcd;
 uint16_t pixels[kLineWidth];
 uint16_t palette[4];
 Step previous;
-uint16_t stepIndex;
-uint16_t clipEnd;
+const uint8_t *stepCursor;
+const uint8_t *clipEnd;
+bool firstStepPending;
 uint8_t nextEvent;
 uint32_t idleStartedAt;
 uint32_t nextStepAt;
@@ -99,6 +100,8 @@ struct Edges {
 
 struct Scanner {
   const uint8_t *pending = nullptr;
+  const uint8_t *afterSequence = nullptr;
+  uint8_t sequenceEndRow = 0;
   uint8_t top = 255;
   uint8_t bottom = 0;
   uint8_t x = 0;
@@ -124,7 +127,14 @@ struct Scanner {
     Edges edges;
     if (y >= top && y < bottom) {
       if (y < rowEnd) return cached;
-      const uint8_t marker = pgm_read_byte(pending++);
+      uint8_t marker = pgm_read_byte(pending++);
+      if (marker == kRowSequence) {
+        const uint8_t id = pgm_read_byte(pending++);
+        afterSequence = pending;
+        pending = kRowSequences + pgm_read_word(&kRowSequenceOffsets[id]);
+        sequenceEndRow = sourceRow + pgm_read_byte(pending++);
+        marker = pgm_read_byte(pending++);
+      }
       if (marker >= kSharedRow) {
         const uint16_t offset = pgm_read_word(kFrequentRowOffsets + (marker - kSharedRow));
         const uint8_t *shared = kFrequentRows + offset;
@@ -139,6 +149,7 @@ struct Scanner {
       edges.enlarged = enlarged;
       cached = edges;
       rowEnd = originY + scaledEdge(++sourceRow, enlarged);
+      if (sourceRow == sequenceEndRow) pending = afterSequence;
     }
     return edges;
   }
@@ -149,29 +160,35 @@ struct Scanner {
   }
 };
 
-Step readStep(uint16_t index) {
+const uint8_t *clipData(uint8_t index) {
+  return kStepData + pgm_read_word(&kClipOffsets[index]);
+}
+
+Step firstPose(uint8_t clip) {
   static_assert(sizeof(Step) == 12, "Packed steps require twelve byte-sized fields");
-  const uint8_t *data = kStepData + pgm_read_word(&kStepOffsets[index / kStepBlockSize]);
   Step result;
-  memcpy_P(&result, data, sizeof(result));
-  data += sizeof(result);
-  uint8_t *fields = reinterpret_cast<uint8_t *>(&result);
-  for (uint8_t remaining = index % kStepBlockSize; remaining != 0; --remaining) {
-    const uint16_t record = pgm_read_word(data);
-    data += 2;
-    result.ticks = record >> 11;
-    if (result.ticks == 0) result.ticks = pgm_read_byte(data++);
-    uint16_t mask = record & 0x07FF;
-    for (uint8_t field = 1; mask != 0; ++field, mask >>= 1) {
-      if (mask & 1) fields[field] = pgm_read_byte(data++);
-    }
-  }
+  memcpy_P(&result, clipData(clip), sizeof(result));
   return result;
 }
 
-Clip readClip(uint8_t index) {
-  Clip result;
-  memcpy_P(&result, &kClips[index], sizeof(result));
+Step readNextStep() {
+  Step result;
+  if (firstStepPending) {
+    memcpy_P(&result, stepCursor, sizeof(result));
+    stepCursor += sizeof(result);
+    firstStepPending = false;
+    return result;
+  }
+  result = previous;
+  const uint16_t record = pgm_read_word(stepCursor);
+  stepCursor += 2;
+  result.ticks = record >> 11;
+  if (result.ticks == 0) result.ticks = pgm_read_byte(stepCursor++);
+  uint8_t *fields = reinterpret_cast<uint8_t *>(&result);
+  for (uint16_t mask = record & 0x07FF; mask; mask >>= 1) {
+    ++fields;
+    if (mask & 1) *fields = pgm_read_byte(stepCursor++);
+  }
   return result;
 }
 
@@ -284,13 +301,14 @@ void drawOpenAILogo(uint8_t opacity) {
     const uint8_t spans = pgm_read_byte(source++);
     for (uint8_t span = 0; span < spans; ++span) {
       const uint8_t x = pgm_read_byte(source++);
-      const uint8_t width = pgm_read_byte(source++);
-      for (uint8_t col = 0; col < width;) {
-        const uint8_t run = pgm_read_byte(source++);
-        const uint8_t end = col + (run >> 2) + 1;
+      uint8_t width = 0;
+      uint8_t run;
+      do {
+        run = pgm_read_byte(source++);
+        const uint8_t end = width + ((run >> 2) & 31) + 1;
         const uint16_t color = shades[run & 3];
-        while (col < end) pixels[col++] = color;
-      }
+        while (width < end) pixels[width++] = color;
+      } while (!(run & 0x80));
       lcd.setRowSpan(kOpenAILogoX + x, kOpenAILogoY + row, width, span == 0, 1);
       lcd.writePixels(pixels, width);
     }
@@ -399,18 +417,18 @@ void setBlushEnabled(bool enabled) {
 }
 
 void startClip(uint8_t index) {
-  const Clip clip = readClip(index);
-  stepIndex = clip.first;
-  clipEnd = clip.end;
+  stepCursor = clipData(index);
+  clipEnd = clipData(index + 1);
+  firstStepPending = true;
   nextStepAt = micros();
   playing = true;
 }
 
 void drawIdleFace() {
-  uint16_t step = 0;
-  if (faceState == FaceState::Sleeping) step = readClip(kWakeGreetingClip).first;
-  else if (faceState == FaceState::LoggedIn) step = readClip(kLoginClipFirst).first;
-  drawStep(readStep(step));
+  uint8_t clip = 0;
+  if (faceState == FaceState::Sleeping) clip = kWakeGreetingClip;
+  else if (faceState == FaceState::LoggedIn) clip = kLoginClipFirst;
+  drawStep(firstPose(clip));
 }
 
 void setupAlertAudio() {
@@ -730,7 +748,7 @@ void setup() {
   Serial.begin(115200);
   setupAlertAudio();
   memcpy_P(palette, kPalette, sizeof(palette));
-  previous = readStep(readClip(kWakeGreetingClip).first);
+  previous = firstPose(kWakeGreetingClip);
   lcd.begin();
   drawFace();
   lcd.setDisplayEnabled(true);
@@ -755,12 +773,12 @@ void loop() {
 
   const uint32_t now = micros();
   if (static_cast<int32_t>(now - nextStepAt) < 0) return;
-  if (stepIndex == clipEnd) {
+  if (stepCursor == clipEnd) {
     finishPlayback();
     return;
   }
 
-  const Step current = readStep(stepIndex++);
+  const Step current = readNextStep();
   nextStepAt += static_cast<uint32_t>(current.ticks) * kFramePeriodUs;
   drawStep(current);
 }
